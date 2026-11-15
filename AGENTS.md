@@ -17,13 +17,13 @@ Instructions for agentic coding agents working in this repository.
    its envlist with `lint` and `typecheck` ahead of the `py310`–`py315` test
    matrix. (Before that split CI ran pytest alone, so lint and typing
    regressions could land on master with the checks still green.)
-3. **Graft before grep** — but build it first. The `graft/` context graph (see
-   the Graft section) answers "where does X live" and "what breaks if I change
-   X" exactly, for free. It is **generated and local-only**: `graft/` is
-   gitignored, so a fresh clone has none. Check with `ls graft/`; if it is
-   missing (or `graft check` reports stale), run `graft build --deep` before
-   relying on it. Never assume a hit is current just because the section below
-   describes the tool.
+3. **Trail before grep** — but build it first. The `.trail/cache/` context graph
+   (see the Trail section) answers "where does X live" and "what breaks if I
+   change X" exactly, for free. It is **generated and local-only**:
+   `.trail/cache/` is gitignored, so a fresh clone has none. Check with
+   `ls .trail/cache/`; if it is missing (or `trail build --check` reports
+   stale), run `trail build` before relying on it. Never assume a hit is
+   current just because the section below describes the tool.
 
 ## Project Overview
 
@@ -204,7 +204,7 @@ tests/
 | `docs/REVIEW-*.md` | the current review: findings, stated assumptions, and what was carried forward. Superseded reports are removed and live in git history (`git log --diff-filter=D -- docs/`) |
 | `TODO.md` | **open work only**, versioned roadmap — completed items move to `DONE.md` at every release |
 | `DONE.md` | finished roadmap items with their reasoning intact; the record of why each decision was made |
-| `graft/` | generated repo context graph — **local-only, gitignored**; build with `graft build --deep` (see the Graft section) |
+| `.trail/` | committed learnings plus the generated context graph in `cache/` — **local-only, gitignored**; build with `trail build` (see the Trail section) |
 
 ## Testing Conventions
 
@@ -249,7 +249,7 @@ Before submitting changes:
 4. Update docstrings for user-facing APIs
 5. Update `README.md` when user-facing behaviour changes — the HID flow, the
    lock delay, polkit rules and install steps all live there
-6. Run `graft build` after structural changes so the local context graph matches
+6. Run `trail build` after structural changes so the local context graph matches
    the code (the graph is not committed — this refreshes it for the next agent on
    this machine)
 7. No commented-out code in final submissions
