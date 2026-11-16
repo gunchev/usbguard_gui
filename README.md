@@ -15,9 +15,10 @@ notifications and a device management window.
 - **Allow or Block**, *Once* or *Always*, from the insertion dialog or the device list.
   *Always* writes a permanent rule; *Once* removes one. *Close*, *Escape* and the timeout apply
   nothing.
-- **HID lock-first handling.** A newly attached keyboard is only activated behind a locked
-  screen, and an allow made there is revoked when you unlock and offered for review
-  afterwards. This defends against "BadUSB"-style keystroke injectors.
+- **HID lock-first handling.** A newly attached keyboard is activated behind a locked
+  screen only when it might be your only input; anything allowed there is quarantined at
+  unlock and must be kept explicitly. This defends against "BadUSB"-style keystroke
+  injectors.
 - **Screen-lock awareness.** Devices inserted while you are away are deferred and shown when
   you return.
 - **Honest notifications** when a permanent rule could not be written or a temporary action
@@ -70,6 +71,7 @@ Then install the polkit rule and enable the USBGuard services as described in
 | Document | What it covers |
 |---|---|
 | [docs/USAGE.md](docs/USAGE.md) | Every action and its durability, HID devices, screen locking, the device list, and how to recover if you lock yourself out |
+| [docs/HID-QUARANTINE.md](docs/HID-QUARANTINE.md) | HID unlock quarantine design, threat model and residual risks |
 | [docs/INSTALL.md](docs/INSTALL.md) | Requirements, the polkit rule and its trade-off, Fedora and generic installation, auto-update |
 | [docs/DESIGN.md](docs/DESIGN.md) | Architecture: QThread + asyncio D-Bus integration |
 | [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) | Build, test and release commands |
