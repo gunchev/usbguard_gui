@@ -118,10 +118,7 @@ device such as HID + Mass Storage — is handled specially to defend against "Ba
 keystroke-injection attacks. The full design — use cases, corner cases and the threat model —
 is in `docs/HID-QUARANTINE.md`; this is the behaviour you see.
 
-**Implementation status:** the current code blocks every HID device that was allowed
-behind the lock at unlock, then offers a short Keep/Block review. The only-keyboard
-exemption and the persistent warning described below are the approved design and are
-being implemented (`TODO.md` → 1.0).
+**Implementation status:** implemented on the `hid-quarantine` branch (2026-12-08).
 
 **You are at the machine** (another working input exists — an internal keyboard or touchpad
 counts; the app reads the kernel's own device list to know, including devices USBGuard
