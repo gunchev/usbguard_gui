@@ -25,7 +25,7 @@ class _FakeClient(QObject):
     connection_changed = pyqtSignal(bool)
     list_devices_result = pyqtSignal(object)
     list_devices_correlated = pyqtSignal(int, object)
-    list_rules_result = pyqtSignal(list)
+    list_rules_result = pyqtSignal(object)
     remove_rule_result = pyqtSignal(bool)
     permanent_write_failed = pyqtSignal(int, str, str)
     permanent_clear_failed = pyqtSignal(int, str, str, bool)

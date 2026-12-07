@@ -198,7 +198,7 @@ class _DBusThread(AsyncWorkerThread):
     # list, including an empty one, is the daemon's answer.
     list_devices_result = pyqtSignal(object)
     list_devices_correlated = pyqtSignal(int, object)  # devices is None on a transient failure
-    list_rules_result = pyqtSignal(list)
+    list_rules_result = pyqtSignal(object)  # list[(rule_id, rule)] on success, None on failure
     remove_rule_result = pyqtSignal(bool)
     error_occurred = pyqtSignal(str)
     # Emitted when the device was authorized live but the durable rule did
@@ -830,7 +830,9 @@ class _DBusThread(AsyncWorkerThread):
             log.error("Failed to list rules (label='%s'): %s", label, e)
             if _is_connection_error(e):
                 self._set_connected(False)
-            self.list_rules_result.emit([])
+            # None, not []: an empty list is a real answer ("no rules") and
+            # callers must keep the last-known ruleset on a failed read.
+            self.list_rules_result.emit(None)
 
     async def _do_remove_rule(self, rule_id: int) -> None:
         async with self._policy_lock:
@@ -894,7 +896,7 @@ class _DBusThread(AsyncWorkerThread):
 
     def list_rules(self, label: str = "") -> None:
         if not self._connected:
-            self.list_rules_result.emit([])
+            self.list_rules_result.emit(None)
             return
         if self._policy_iface and self._loop:
             self._schedule(self._do_list_rules(label))
@@ -921,7 +923,7 @@ class USBGuardClient(QObject):
     # list, including an empty one, is the daemon's answer.
     list_devices_result = pyqtSignal(object)
     list_devices_correlated = pyqtSignal(int, object)  # devices is None on a transient failure
-    list_rules_result = pyqtSignal(list)
+    list_rules_result = pyqtSignal(object)  # list[(rule_id, rule)] on success, None on failure
     remove_rule_result = pyqtSignal(bool)
     permanent_write_failed = pyqtSignal(int, str, str)
     permanent_clear_failed = pyqtSignal(int, str, str, bool)

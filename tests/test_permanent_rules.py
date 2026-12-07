@@ -668,7 +668,7 @@ class _RecordingClient(QObject):
 
     connection_changed = pyqtSignal(bool)
     list_devices_result = pyqtSignal(list)
-    list_rules_result = pyqtSignal(list)
+    list_rules_result = pyqtSignal(object)
     remove_rule_result = pyqtSignal(bool)
     device_presence_changed = pyqtSignal(int, int, str, dict)
     device_policy_changed = pyqtSignal(int, int, int, str, int, dict)
