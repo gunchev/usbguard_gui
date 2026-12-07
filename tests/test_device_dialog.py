@@ -257,6 +257,31 @@ class TestCloseIsDefaultButton:
         assert dialog.result_target is not DeviceTarget.ALLOW
 
 
+class TestReviewMode:
+    """The post-unlock review reuses the dialog but offers the narrow Keep.
+
+    The device has already been blocked when this dialog opens, so the only
+    allow offered is `Once`; permanence stays an explicit device-list action.
+    """
+
+    def test_review_hides_permanent_allow_and_explains_the_block(self, qapp, qtbot) -> None:
+        dialog = _dialog(_make_device(), _FakeClient(), screensaver=_FakeScreensaver(), review=True)
+        qtbot.addWidget(dialog)
+
+        assert dialog.windowTitle() == "USB Device Attached While Locked"
+        assert dialog._btn_allow_always.isHidden()
+        assert not dialog._btn_allow_once.isHidden()
+        assert dialog._btn_close.isDefault()
+        assert "stays blocked" in dialog._timeout_label.text()
+
+    def test_normal_mode_keeps_allow_always(self, qapp, qtbot) -> None:
+        dialog = _dialog(_make_device(), _FakeClient(), screensaver=_FakeScreensaver())
+        qtbot.addWidget(dialog)
+
+        assert not dialog._btn_allow_always.isHidden()
+        assert "no action is applied" in dialog._timeout_label.text()
+
+
 def _make_device() -> Device:
     return Device.from_dbus(1, _RULE)
 

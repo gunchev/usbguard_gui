@@ -32,12 +32,13 @@ class DeviceActionDialog(QDialog):
 
     def __init__(self, device: Device, client: USBGuardClient, parent: QWidget | None = None,
                  timeout: int = DEFAULT_TIMEOUT, screensaver: ScreensaverMonitor | None = None,
-                 *, settings: SettingsProtocol) -> None:
+                 *, settings: SettingsProtocol, review: bool = False) -> None:
         super().__init__(parent)
         self.device = device
         self._client = client
         self._screensaver = screensaver
         self._settings = settings
+        self._review = review
         self._result_target: DeviceTarget | None = None
         self._persistence: Persistence = Persistence.UNCHANGED
         self._remaining = timeout
@@ -55,9 +56,21 @@ class DeviceActionDialog(QDialog):
         layout = QVBoxLayout(self)
 
         # Title
-        title = QLabel("<big><b>New USB Device Inserted</b></big>")
+        if self._review:
+            self.setWindowTitle("USB Device Attached While Locked")
+            title = QLabel("<big><b>USB Device Attached While You Were Away</b></big>")
+        else:
+            title = QLabel("<big><b>New USB Device Inserted</b></big>")
         title.setAlignment(Qt.AlignmentFlag.AlignCenter)
         layout.addWidget(title)
+
+        if self._review:
+            explanation = QLabel(
+                "This HID device was activated so you could unlock the screen, and it has "
+                "been disabled again. Keep it only if you recognise it."
+            )
+            explanation.setWordWrap(True)
+            layout.addWidget(explanation)
 
         # Device info form
         self._device_form = QFormLayout()
@@ -98,6 +111,12 @@ class DeviceActionDialog(QDialog):
         # Make 'Close' the default button so Enter dismisses the dialog without
         # deciding, instead of triggering an allow action.
         self._btn_close.setDefault(True)
+
+        # The review's Keep is deliberately the smallest allow: the device was
+        # just revoked, and a permanent rule from a prompt that the owner may
+        # not have expected is too much.  Permanence stays in the device list.
+        if self._review:
+            self._btn_allow_always.hide()
 
         # Track lock availability so the Allow buttons follow it while the
         # dialog is open.  Without the monitor (old callers) no gating happens.
@@ -173,6 +192,11 @@ class DeviceActionDialog(QDialog):
     def device_present(self) -> bool:
         return self._device_present
 
+    @property
+    def is_review(self) -> bool:
+        """Whether this dialog is the post-unlock review of a revoked device."""
+        return self._review
+
     def _on_connection_changed(self, _available: bool) -> None:
         self._update_actions_enabled()
 
@@ -221,6 +245,9 @@ class DeviceActionDialog(QDialog):
             # long they have before the dialog closes on them.
             self._timeout_label.setText("Device disconnected - your choice applies when it returns "
                                         f"(auto-close in {self._remaining}s)")
+            return
+        if self._review:
+            self._timeout_label.setText(f"Auto-close in {self._remaining}s (the device stays blocked)")
             return
         self._timeout_label.setText(f"Auto-close in {self._remaining}s (no action is applied)")
 

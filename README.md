@@ -131,13 +131,23 @@ keystroke-injection attacks:
 2. After a short delay (5 seconds) the screen is locked, and **only once the lock is
    confirmed** is the device temporarily allowed — never the other way round. If the device
    was unplugged before the delay expired, the lock is skipped.
-3. You must enter your password with the newly-attached device to unlock it, which prevents
-   an unattended unlocked machine from being hijacked by an injected keystroke device.
+3. You must enter your password to unlock the screen. That proves a person returned; it does
+   not prove which device typed it, so the unlock is also where the temporary allow is dealt
+   with (below).
 
 This flow only triggers for devices inserted while the screen is *unlocked*. An HID device
 plugged in while the screen is already **locked** is instead temporarily allowed immediately —
 without the warning/delay/lock dance — so you can use a newly-attached keyboard to unlock the
-machine. The temporary allow lasts only until the device is unplugged.
+machine.
+
+The allow is scoped to the lock, not to the plug: when the screen unlocks, every HID device
+that was activated while it was locked is blocked again before any prompt appears. A review
+dialog then offers *Keep* (*Allow Once*), *Block Once* or *Block Always*; closing it or letting
+it time out leaves the device blocked. If the block cannot be delivered (the daemon is
+disconnected), the tray says so and the app retries on reconnect instead of offering a
+one-click *Keep* on a device that may still be live. A device covered by a known permanent
+allow rule is left alone. The review dialog is closed if the screen locks again, so it never
+sits over a lock screen.
 
 The entire HID special-treatment flow can be disabled via **Disable special HID device
 treatment** in the tray right-click menu (persisted in `~/.config/usbguard_gui/general.conf`).
@@ -201,6 +211,9 @@ In both cases the failure direction is the safe one: the device stays blocked.
 - When the screen locks: the app tracks all device insertions that occur while locked.
 - When the screen unlocks: displays a notification listing all devices that connected during absence.
 - Opens an action dialog for each pending device so you can decide what to do.
+- HID devices that were activated so the screen could be unlocked are handled separately:
+  they are blocked at unlock and then offered in a review dialog (see *HID Devices*). They are
+  not part of the connected-during-absence list.
 - A device removal, a newer choice, or an Allow policy change invalidates its
   pending prompt. A delayed device snapshot cannot reopen an obsolete prompt or
   retarget a live dialog to an earlier, disconnected incarnation.

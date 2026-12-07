@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from dataclasses import dataclass
 
 from PyQt6.QtCore import QObject, pyqtSignal
 
@@ -11,8 +12,8 @@ from usbguard_gui.device import Device, DeviceTarget, Persistence, enum_name, pa
 from usbguard_gui.gate import lock_gate_open
 from usbguard_gui.screensaver import ScreensaverMonitor
 from usbguard_gui.settings import SettingsProtocol
-from usbguard_gui.ui_strings import HANDBACK_NOTICE_TITLE, HID_ATTACHED_NOTICE_TITLE, LOCK_AVAILABLE_NOTICE_TITLE, \
-    LOCK_UNAVAILABLE_NOTICE_TITLE
+from usbguard_gui.ui_strings import HANDBACK_NOTICE_TITLE, HID_ATTACHED_NOTICE_TITLE, HID_REVOKE_FAILED_NOTICE_TITLE, \
+    LOCK_AVAILABLE_NOTICE_TITLE, LOCK_UNAVAILABLE_NOTICE_TITLE
 
 log = logging.getLogger(__name__)
 
@@ -35,6 +36,20 @@ MAX_PENDING_UNLOCK_CYCLES = 32
 # process.  Dropping the oldest loses a queued decision; nothing is applied
 # that nobody asked for.
 MAX_PENDING_DECISIONS = 32
+
+
+@dataclass(frozen=True)
+class _LockedAllow:
+    """A temporary HID authorization made while the screen was locked.
+
+    It is kept until the unlock revokes it and the owner has been offered the
+    review.  The password that ends the lock proves a person returned, not
+    which device typed it, so an allow granted to let them unlock must not
+    outlive the unlock unattended.
+    """
+
+    number: int
+    identity: str
 
 
 def dialog_identity(device: Device) -> str:
@@ -66,6 +81,7 @@ class DecisionEngine(QObject):
     dialog_retarget = pyqtSignal(object)  # Device whose open dialog must follow it
     notify = pyqtSignal(str, str, str, int)  # title, body, icon (NOTIFY_*), timeout
     schedule_lock = pyqtSignal()  # the deferred HID lock may be scheduled
+    review_locked_allow = pyqtSignal(object)  # Device revoked after unlock, owner should review it
 
     def __init__(self, client: USBGuardClient, screensaver: ScreensaverMonitor, settings: SettingsProtocol,
                  parent: QObject | None = None) -> None:
@@ -83,6 +99,12 @@ class DecisionEngine(QObject):
         self._pending_decisions: dict[str, tuple[DeviceTarget, Persistence]] = {}
         self._screensaver_pending_devices: set[int] = set()
         self._hid_pending_devices: set[int] = set()
+        # Identity of each pending HID device, so an allow issued on lock can
+        # be remembered as a specific device rather than a reusable number.
+        self._hid_pending_identities: dict[int, str] = {}
+        # HID devices temporarily allowed while the screen was locked, keyed by
+        # identity.  Unlock revokes them before offering any review.
+        self._locked_allows: dict[str, _LockedAllow] = {}
         # Outstanding screensaver-unlock cycles, keyed by the request id of the
         # fetch_devices() call whose snapshot answers that cycle.  A FIFO list
         # here had to assume that every list_devices_result on the shared signal
@@ -93,6 +115,9 @@ class DecisionEngine(QObject):
         # snapshot and its prompt silently dropped.  Keyed by id, a cycle is
         # resolved only by its own snapshot, arriving in any order.
         self._pending_unlock_cycles: dict[int, set[int]] = {}
+        # Review lists carried by the same correlated fetch, keyed by the same
+        # request id: identity -> daemon id recorded when the allow happened.
+        self._pending_review_cycles: dict[int, dict[str, int]] = {}
         self._next_unlock_cycle_id: int = 0
         self._permanent_allow_hashes: set[str] = set()
         # Whether screen locking is available (ScreenSaver service reachable).
@@ -115,21 +140,28 @@ class DecisionEngine(QObject):
         """Start the prompt cooldown for this identity."""
         self._last_prompted_at[identity] = at
 
-    def _register_unlock_cycle(self, device_ids: set[int]) -> int:
+    def _register_unlock_cycle(self, device_ids: set[int], review: dict[str, int] | None = None) -> int:
         """Record one deferred-unlock cycle and return the request id its fetch
         must carry.
 
+        `review` carries HID allows that were revoked at unlock and must be
+        confirmed blocked before the owner is offered them.  Both lists ride
+        the same correlated answer, keyed by the same request id.
+
         Past MAX_PENDING_UNLOCK_CYCLES the oldest cycle is dropped, so a daemon
         that stays down across many lock/unlock cycles cannot grow the map for
-        the life of the process.  A dropped cycle loses only its prompt — the
-        devices stay blocked by USBGuard's policy.
+        the life of the process.  A dropped cycle loses only its prompt/review
+        — the devices stay blocked by USBGuard's policy.
         """
         cycle_id = self._next_unlock_cycle_id
         self._next_unlock_cycle_id += 1
         self._pending_unlock_cycles[cycle_id] = set(device_ids)
+        if review:
+            self._pending_review_cycles[cycle_id] = dict(review)
         while len(self._pending_unlock_cycles) > MAX_PENDING_UNLOCK_CYCLES:
             oldest = next(iter(self._pending_unlock_cycles))
             dropped = self._pending_unlock_cycles.pop(oldest)
+            self._pending_review_cycles.pop(oldest, None)
             log.warning(
                 "Unlock-cycle queue full (%d) — dropping the oldest pending set (%d id(s)); "
                 "those devices stay blocked",
@@ -143,8 +175,14 @@ class DecisionEngine(QObject):
 
         A cycle keeps its id across retries, so a late answer to the failed
         attempt resolves it just as well, while an answer for a cycle that has
-        already been resolved is ignored.
+        already been resolved is ignored.  A revoke that could not be delivered
+        at unlock is restarted here too, but only while the session is
+        confirmed unlocked: revoking a HID allow behind a lock would take the
+        keyboard the owner needs to get back in.
         """
+        if (self._locked_allows and not self._pending_review_cycles and self._lock_available
+                and not self._screensaver.active and self._client.connected):
+            self._register_unlock_fetch()
         if not self._pending_unlock_cycles:
             return
         log.info("Reconnected — retrying %d outstanding unlock cycle(s)", len(self._pending_unlock_cycles))
@@ -160,7 +198,8 @@ class DecisionEngine(QObject):
         longer consume an unlock cycle, and answers may arrive in any order.
         """
         pending_ids = self._pending_unlock_cycles.pop(request_id, None)
-        if pending_ids is None:
+        review = self._pending_review_cycles.pop(request_id, None)
+        if pending_ids is None and review is None:
             return
 
         if devices is None:
@@ -171,19 +210,24 @@ class DecisionEngine(QObject):
             # returns — see retry_pending_unlock_cycles().  An empty list is
             # the daemon's real answer (nothing on the bus) and resolves the
             # cycle.
-            self._pending_unlock_cycles[request_id] = pending_ids
+            if pending_ids is not None:
+                self._pending_unlock_cycles[request_id] = pending_ids
+            if review is not None:
+                self._pending_review_cycles[request_id] = review
             return
 
-        pending_devices = [d for d in devices if d.number in pending_ids and not d.is_allowed()]
-        if not pending_devices:
-            return
+        if pending_ids:
+            pending_devices = [d for d in devices if d.number in pending_ids and not d.is_allowed()]
+            if pending_devices:
+                count = len(pending_devices)
+                names = "\n".join(f"  - {d.name or d.id} ({d.class_description_string()})"
+                                  for d in pending_devices)
+                self.notify.emit(f"{count} USB device(s) connected during absence", names, NOTIFY_INFO, 10000)
+                for device in pending_devices:
+                    self.show_dialog.emit(device)
 
-        count = len(pending_devices)
-        names = "\n".join(f"  - {d.name or d.id} ({d.class_description_string()})" for d in pending_devices)
-        self.notify.emit(f"{count} USB device(s) connected during absence", names, NOTIFY_INFO, 10000)
-
-        for device in pending_devices:
-            self.show_dialog.emit(device)
+        if review:
+            self._resolve_locked_allow_review(review, devices)
 
     def on_list_rules_result(self, rules: list[tuple[int, str]]) -> None:
         """Rebuild the permanent-allow cache from a fresh ruleset snapshot."""
@@ -211,19 +255,42 @@ class DecisionEngine(QObject):
         if self._hid_pending_devices and self._screensaver.active:
             pending_ids = self._hid_pending_devices
             self._hid_pending_devices = set()
+            by_number = {d.number: d for d in devices}
             for device_number in pending_ids:
-                if any(d.number == device_number for d in devices):
+                device = by_number.get(device_number)
+                if device is not None:
                     self._client.apply_device_policy(device_number, DeviceTarget.ALLOW,
                                                      persistence=Persistence.UNCHANGED)
+                    self._remember_auto_allow(device)
 
     def cancel_pending_device(self, device_id: int) -> None:
         """Invalidate deferred work and outstanding snapshots for one incarnation."""
         self._hid_pending_devices.discard(device_id)
+        self._hid_pending_identities.pop(device_id, None)
         self._screensaver_pending_devices.discard(device_id)
         for cycle_id, pending_ids in list(self._pending_unlock_cycles.items()):
             pending_ids.discard(device_id)
-            if not pending_ids:
+            review = self._pending_review_cycles.get(cycle_id)
+            if review is not None:
+                for identity, number in list(review.items()):
+                    if number == device_id:
+                        del review[identity]
+                if not review:
+                    del self._pending_review_cycles[cycle_id]
+            if not pending_ids and cycle_id not in self._pending_review_cycles:
                 del self._pending_unlock_cycles[cycle_id]
+
+    def on_device_removed(self, device_id: int) -> None:
+        """Forget per-incarnation records for a device that left the bus.
+
+        A temporary allow dies with the device, so a locked-allow record must
+        not outlive it and later revoke a different device that reuses the
+        daemon id.
+        """
+        self._hid_pending_identities.pop(device_id, None)
+        for identity, record in list(self._locked_allows.items()):
+            if record.number == device_id:
+                del self._locked_allows[identity]
 
     def lock_for_pending_hid(self) -> None:
         """Lock the screen for a deferred HID insert, unless every triggering
@@ -239,15 +306,110 @@ class DecisionEngine(QObject):
             return
         self._screensaver.lock()
 
-    def on_screensaver_unlocked(self, active: bool) -> None:
-        """Screen unlocked: collect the devices deferred while the screen was
-        locked and show their summary prompts."""
-        if active or not self._screensaver_pending_devices:
-            return
+    def _remember_auto_allow(self, device: Device) -> None:
+        """Remember a temporary HID allow made behind the lock.
 
-        cycle_id = self._register_unlock_cycle(self._screensaver_pending_devices)
+        The unlock revokes these before offering any review.  A device the
+        daemon already allows permanently is not ours to revoke, so it is
+        left out.
+        """
+        if device.hash and device.hash in self._permanent_allow_hashes:
+            return
+        identity = dialog_identity(device)
+        self._locked_allows[identity] = _LockedAllow(device.number, identity)
+        log.info("HID device %s (id %d) auto-allowed behind the lock -- it is revoked at unlock",
+                 identity, device.number)
+
+    def _revoke_locked_allows(self) -> dict[str, int]:
+        """Block every HID auto-allow and return the ones the owner should review."""
+        if not self._locked_allows:
+            return {}
+        if not self._client.connected:
+            log.warning("Cannot revoke %d HID allow(s): USBGuard daemon disconnected",
+                        len(self._locked_allows))
+            self.notify.emit(
+                HID_REVOKE_FAILED_NOTICE_TITLE,
+                "A HID device was activated while the screen was locked and could not be "
+                "disabled after unlock: the USBGuard daemon is disconnected. It stays active "
+                "until the daemon is back; the app retries on reconnect.",
+                NOTIFY_WARNING,
+                15000,
+            )
+            return {}
+        already_queued = {identity for review in self._pending_review_cycles.values()
+                          for identity in review}
+        review: dict[str, int] = {}
+        for identity, record in list(self._locked_allows.items()):
+            if identity in already_queued:
+                continue
+            log.info("Revoking HID auto-allow for %s (device %d) after unlock", identity, record.number)
+            self._client.apply_device_policy(record.number, DeviceTarget.BLOCK,
+                                             persistence=Persistence.UNCHANGED)
+            review[identity] = record.number
+        return review
+
+    def _register_unlock_fetch(self) -> int | None:
+        """Revoke HID auto-allows and register the snapshot that resolves them.
+
+        Returns the cycle id, or None when there is nothing to ask the daemon
+        about.  The fetch itself is left to the caller so a reconnect retry can
+        queue the new cycle together with the outstanding ones.
+        """
+        review = self._revoke_locked_allows()
+        if not self._screensaver_pending_devices and not review:
+            return None
+        cycle_id = self._register_unlock_cycle(self._screensaver_pending_devices, review)
         self._screensaver_pending_devices.clear()
-        self._client.fetch_devices(cycle_id)
+        return cycle_id
+
+    def _resolve_locked_allow_review(self, review: dict[str, int], devices: list[Device]) -> None:
+        """Confirm a locked HID allow was revoked before offering the review.
+
+        The snapshot is the only trustworthy presence and identity check: a
+        daemon id is reused after unplug.  Only a device that is still the one
+        we allowed and is now blocked is handed to the owner.  Still allowed
+        means the revoke did not stick, so it is retried and never offered as a
+        one-click Keep.
+        """
+        by_identity = {dialog_identity(d): d for d in devices}
+        for identity in review:
+            if identity not in self._locked_allows:
+                # Removed, permanently allowed or already decided while the
+                # snapshot was in flight: nothing left to revoke or review.
+                continue
+            device = by_identity.get(identity)
+            if device is None:
+                # Gone: the temporary allow died with the device.
+                self._locked_allows.pop(identity, None)
+                continue
+            if device.is_allowed():
+                if device.hash and device.hash in self._permanent_allow_hashes:
+                    log.info("Device %s is kept by a permanent allow -- not revoking it", identity)
+                    self._locked_allows.pop(identity, None)
+                    continue
+                log.warning("Device %s is still allowed after the unlock revoke -- retrying block", identity)
+                self._client.apply_device_policy(device.number, DeviceTarget.BLOCK,
+                                                 persistence=Persistence.UNCHANGED)
+                self._locked_allows[identity] = _LockedAllow(device.number, identity)
+                self.notify.emit(
+                    HID_REVOKE_FAILED_NOTICE_TITLE,
+                    f"Device {device.number} is still active after unlock. The block was "
+                    "requested again; check the device list if it stays active.",
+                    NOTIFY_WARNING,
+                    10000,
+                )
+                continue
+            self._locked_allows.pop(identity, None)
+            self.review_locked_allow.emit(device)
+
+    def on_screensaver_unlocked(self, active: bool) -> None:
+        """Screen unlocked: revoke HID auto-allows first, then collect the
+        devices deferred while the screen was locked."""
+        if active:
+            return
+        cycle_id = self._register_unlock_fetch()
+        if cycle_id is not None:
+            self._client.fetch_devices(cycle_id)
 
     def on_screensaver_locked(self, active: bool) -> None:
         """Screen locked: auto-allow pending HID devices so the newly-attached
@@ -258,7 +420,10 @@ class DecisionEngine(QObject):
         pending_ids = list(self._hid_pending_devices)
         self._hid_pending_devices = set()
         for device_number in pending_ids:
+            identity = self._hid_pending_identities.pop(device_number, "")
             self._client.apply_device_policy(device_number, DeviceTarget.ALLOW, persistence=Persistence.UNCHANGED)
+            if identity:
+                self._locked_allows[identity] = _LockedAllow(device_number, identity)
 
     def on_lock_availability_changed(self, available: bool) -> None:
         """Track lock availability; notice the user on the first confirmed
@@ -402,6 +567,8 @@ class DecisionEngine(QObject):
         """
         identity = dialog_identity(device)
         self._pending_decisions.pop(identity, None)
+        # A fresh owner decision supersedes any pending post-unlock review.
+        self._locked_allows.pop(identity, None)
         if target is DeviceTarget.ALLOW:
             # The user wanted this device usable, not quietly blocked on return.
             # Clear at dispatch too: an unsuccessful apply or durable write must
@@ -435,9 +602,11 @@ class DecisionEngine(QObject):
         """
         self._last_prompted_at.pop(dialog_identity(device), None)
         # Seed the permanent-allow cache so future re-insertions skip
-        # HID treatment.
+        # HID treatment.  A permanent allow also settles any pending
+        # post-unlock review: the device is meant to stay.
         if rule_id > 0 and device.hash:
             self._permanent_allow_hashes.add(device.hash)
+            self._locked_allows.pop(dialog_identity(device), None)
 
     def on_device_inserted(self, device: Device, target: int) -> None:
         """React to a new insertion: replay held decisions, run the HID
@@ -499,6 +668,7 @@ class DecisionEngine(QObject):
                     device.number,
                 )
                 self._client.apply_device_policy(device.number, DeviceTarget.ALLOW, persistence=Persistence.UNCHANGED)
+                self._remember_auto_allow(device)
                 return
             # Skip HID treatment for devices that are already whitelisted
             # (matching a permanent allow rule from the daemon's policy).
@@ -506,6 +676,7 @@ class DecisionEngine(QObject):
                 log.debug("DevicePresenceChanged: id=%d skipped (permanent allow hash match)", device.number)
                 return
             self._hid_pending_devices.add(device.number)
+            self._hid_pending_identities[device.number] = dialog_identity(device)
             self.notify.emit(
                 HID_ATTACHED_NOTICE_TITLE,
                 "Locking screen. Enter your password to activate the device. "
