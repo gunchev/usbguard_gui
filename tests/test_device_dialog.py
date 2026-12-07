@@ -6,10 +6,11 @@ import os
 
 import pytest
 from fakes import _FakeClient, _FakeScreensaver, _FakeSettings
+from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import QLabel, QMessageBox
 
 from usbguard_gui.device import Device, DeviceTarget, Persistence
-from usbguard_gui.device_dialog import DeviceActionDialog
+from usbguard_gui.device_dialog import DeviceActionDialog, QuarantineDialog
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -170,29 +171,50 @@ class TestCloseIsDefaultButton:
         assert dialog.result_target is not DeviceTarget.ALLOW
 
 
-class TestReviewMode:
-    """The post-unlock review reuses the dialog but offers the narrow Keep.
+class TestQuarantineDialog:
+    """The post-unlock warning is persistent and offers no default Allow."""
 
-    The device has already been blocked when this dialog opens, so the only
-    allow offered is `Once`; permanence stays an explicit device-list action.
-    """
-
-    def test_review_hides_permanent_allow_and_explains_the_block(self, qapp, qtbot) -> None:
-        dialog = _dialog(_make_device(), _FakeClient(), screensaver=_FakeScreensaver(), review=True)
+    def _dialog(self, qtbot, *, present: bool = True) -> QuarantineDialog:
+        dialog = QuarantineDialog(name="<b>Evil</b> Keyboard", device_id="1234:abcd",
+                                  port="1-1", present=present)
         qtbot.addWidget(dialog)
+        return dialog
 
-        assert dialog.windowTitle() == "USB Device Attached While Locked"
-        assert dialog._btn_allow_always.isHidden()
-        assert not dialog._btn_allow_once.isHidden()
-        assert dialog._btn_close.isDefault()
-        assert "stays blocked" in dialog._timeout_label.text()
+    def test_device_strings_are_plain_text(self, qapp, qtbot) -> None:
+        dialog = self._dialog(qtbot)
 
-    def test_normal_mode_keeps_allow_always(self, qapp, qtbot) -> None:
-        dialog = _dialog(_make_device(), _FakeClient(), screensaver=_FakeScreensaver())
-        qtbot.addWidget(dialog)
+        labels = dialog.findChildren(QLabel)
 
-        assert not dialog._btn_allow_always.isHidden()
-        assert "no action is applied" in dialog._timeout_label.text()
+        assert any(label.text() == "<b>Evil</b> Keyboard" for label in labels)
+        assert all(label.textFormat() is not Qt.TextFormat.RichText for label in labels)
+
+    def test_an_absent_device_cannot_be_kept(self, qapp, qtbot) -> None:
+        dialog = self._dialog(qtbot, present=False)
+
+        assert not dialog._btn_keep_once.isEnabled()
+        assert not dialog._btn_keep_always.isEnabled()
+        assert dialog._btn_block_always.isEnabled()
+        assert "unplugged" in dialog._status.text()
+
+    def test_escape_and_the_close_button_do_not_dismiss_it(self, qapp, qtbot) -> None:
+        dialog = self._dialog(qtbot)
+        dialog.show()
+
+        dialog.reject()
+        assert dialog.isVisible()
+
+        dialog.close()
+        assert dialog.isVisible()
+
+        dialog.allow_close()
+        assert not dialog.isVisible()
+
+    def test_no_button_is_a_default(self, qapp, qtbot) -> None:
+        dialog = self._dialog(qtbot)
+
+        for button in (dialog._btn_keep_once, dialog._btn_keep_always, dialog._btn_block_always):
+            assert not button.isDefault()
+            assert not button.autoDefault()
 
 
 def _make_device() -> Device:
