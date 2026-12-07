@@ -12,7 +12,7 @@ from conftest import IR_RULE, KEYBOARD_RULE
 from fakes import _FakeScreensaver, _FakeSettings
 
 from usbguard_gui.app import USBGuardTrayApp
-from usbguard_gui.decision import MAX_PENDING_DECISIONS, dialog_identity
+from usbguard_gui.decision import CONFIRM_PROMPT_TIMEOUT, MAX_PENDING_DECISIONS, dialog_identity
 from usbguard_gui.device import Device, DeviceTarget, Persistence, PresenceEvent
 from usbguard_gui.device_dialog import DeviceActionDialog
 from usbguard_gui.input_inventory import InputNode
@@ -595,6 +595,146 @@ class TestHIDPermanentlyAllowed:
 # screen cannot be locked — allowing a keyboard without the lock-first
 # guarantee is exactly the attack this app exists to prevent.
 # ---------------------------------------------------------------------------
+
+
+class TestArmingAndExemption:
+    """Slice 4: arm only a possible only-keyboard, exempt only a proven one."""
+
+    @staticmethod
+    def _input(port: str | None, *, keyboard: bool = True,
+               touchscreen: bool = False) -> InputNode:
+        return InputNode(
+            node=f"input-{port or 'internal'}-{int(keyboard)}{int(touchscreen)}",
+            name="Kbd" if keyboard else "Touchscreen",
+            bus=0x0003,
+            usb_port=port,
+            is_keyboard=keyboard,
+            is_pointer=False,
+            is_touchscreen=touchscreen,
+        )
+
+    def _arm_while_locked(self, tray_app, fake_client, fake_screensaver, mocker, *,
+                          baseline: list[InputNode] | None = None,
+                          arming: list[InputNode] | None = None,
+                          unlock: list[InputNode] | None = None,
+                          arming_fails: bool = False) -> Device:
+        reads: list[list[InputNode] | None] = [baseline or [], arming or [], unlock or []]
+        if arming_fails:
+            reads[1] = None
+        mocker.patch("usbguard_gui.decision.read_input_inventory", side_effect=reads)
+        fake_screensaver._active = True
+        fake_screensaver.active_changed.emit(True)  # takes the baseline
+
+        device = _make_hid_device(1)
+        fake_client.device_presence_changed.emit(
+            1, int(PresenceEvent.INSERT), int(DeviceTarget.BLOCK), device.raw_rule, {}
+        )
+        assert (1, DeviceTarget.ALLOW, Persistence.UNCHANGED) in fake_client.apply_policy_calls
+
+        fake_screensaver._active = False
+        fake_screensaver.active_changed.emit(False)  # reads the unlock inventory
+        return device
+
+    def _resolve(self, tray_app, fake_client, device: Device) -> list[Device]:
+        seen: list[Device] = []
+        tray_app._engine.review_locked_allow.connect(seen.append)
+        cycle_id = fake_client.fetch_devices_calls[-1]
+        fake_client.list_devices_correlated.emit(cycle_id, [Device.from_dbus(1, device.raw_rule)])
+        return seen
+
+    def test_another_live_input_gets_the_short_confirm_prompt(self, tray_app, fake_client,
+                                                              fake_screensaver, mocker) -> None:
+        fake_screensaver._active = False
+        mocker.patch("usbguard_gui.decision.read_input_inventory",
+                     return_value=[self._input("9-9")])
+
+        fake_client.device_presence_changed.emit(
+            1, int(PresenceEvent.INSERT), int(DeviceTarget.BLOCK), _make_hid_device(1).raw_rule, {}
+        )
+
+        assert 1 in tray_app._open_dialogs
+        assert tray_app._open_dialogs[1]._remaining == CONFIRM_PROMPT_TIMEOUT
+        assert tray_app._engine._hid_pending_devices == set()
+        assert not tray_app._hid_lock_timer.isActive()
+        tray_app._open_dialogs[1].close()
+
+    def test_no_other_input_keeps_the_lock_flow(self, tray_app, fake_client, fake_screensaver, mocker) -> None:
+        fake_screensaver._active = False
+        mocker.patch("usbguard_gui.decision.read_input_inventory", return_value=[])
+
+        fake_client.device_presence_changed.emit(
+            1, int(PresenceEvent.INSERT), int(DeviceTarget.BLOCK), _make_hid_device(1).raw_rule, {}
+        )
+
+        assert tray_app._engine._hid_pending_devices == {1}
+        assert tray_app._hid_lock_timer.isActive()
+        tray_app._hid_lock_timer.stop()
+
+    def test_a_locked_insert_with_another_keyboard_is_deferred_not_allowed(
+            self, tray_app, fake_client, fake_screensaver, mocker) -> None:
+        fake_screensaver._active = True
+        mocker.patch("usbguard_gui.decision.read_input_inventory",
+                     return_value=[self._input("9-9")])
+
+        fake_client.device_presence_changed.emit(
+            1, int(PresenceEvent.INSERT), int(DeviceTarget.BLOCK), _make_hid_device(1).raw_rule, {}
+        )
+
+        assert fake_client.apply_policy_calls == []
+        assert 1 in tray_app._engine._screensaver_pending_devices
+
+    def test_a_locked_insert_with_no_other_keyboard_arms(self, tray_app, fake_client,
+                                                         fake_screensaver, mocker) -> None:
+        fake_screensaver._active = True
+        mocker.patch("usbguard_gui.decision.read_input_inventory", return_value=[])
+
+        fake_client.device_presence_changed.emit(
+            1, int(PresenceEvent.INSERT), int(DeviceTarget.BLOCK), _make_hid_device(1).raw_rule, {}
+        )
+
+        assert fake_client.apply_policy_calls == [(1, DeviceTarget.ALLOW, Persistence.UNCHANGED)]
+        assert dialog_identity(_make_hid_device(1)) in tray_app._engine._locked_allows
+
+    def test_the_only_keyboard_is_exempt_and_re_allowed(self, tray_app, fake_client,
+                                                        fake_screensaver, mocker) -> None:
+        device = self._arm_while_locked(
+            tray_app, fake_client, fake_screensaver, mocker,
+            baseline=[], arming=[], unlock=[self._input("1-1")],
+        )
+
+        assert self._resolve(tray_app, fake_client, device) == []
+        assert fake_client.apply_policy_calls[-1] == (1, DeviceTarget.ALLOW, Persistence.UNCHANGED), \
+            "the exemption restores the allow that the quarantine blocked"
+
+    def test_a_vanished_baseline_keyboard_denies_the_exemption(self, tray_app) -> None:
+        from usbguard_gui.decision import _LockedAllow, _UnlockReview
+
+        record = _LockedAllow(1, "identity", "1-1", False)
+        review = _UnlockReview(
+            {"identity": record},
+            inventory=[self._input("1-1")],
+            baseline=[self._input("9-9")],
+        )
+
+        assert tray_app._engine._may_exempt(record, review) is False
+
+    def test_a_touchscreen_denies_the_exemption(self, tray_app, fake_client,
+                                                fake_screensaver, mocker) -> None:
+        device = self._arm_while_locked(
+            tray_app, fake_client, fake_screensaver, mocker,
+            baseline=[], arming=[], unlock=[self._input("1-1"), self._input(None, keyboard=False, touchscreen=True)],
+        )
+
+        assert [d.number for d in self._resolve(tray_app, fake_client, device)] == [1]
+
+    def test_an_unverified_arming_cycle_denies_the_exemption(self, tray_app, fake_client,
+                                                             fake_screensaver, mocker) -> None:
+        device = self._arm_while_locked(
+            tray_app, fake_client, fake_screensaver, mocker,
+            baseline=[], unlock=[self._input("1-1")], arming_fails=True,
+        )
+
+        assert [d.number for d in self._resolve(tray_app, fake_client, device)] == [1]
 
 
 class TestRuleMatchSuppression:
@@ -2250,7 +2390,7 @@ class TestDecisionEngineStateOwnership:
 
     ENGINE_STATE = (
         "_pending_decisions", "_last_prompted_at", "_hid_pending_devices",
-        "_hid_pending_identities", "_locked_allows", "_pending_review_cycles",
+        "_hid_pending_info", "_locked_allows", "_pending_review_cycles",
         "_ruleset", "_live_devices", "_input_baseline",
         "_screensaver_pending_devices", "_pending_unlock_cycles",
         "_next_unlock_cycle_id", "_permanent_allow_hashes",
@@ -2263,7 +2403,7 @@ class TestDecisionEngineStateOwnership:
         assert engine._pending_decisions == {}
         assert engine._last_prompted_at == {}
         assert engine._hid_pending_devices == set()
-        assert engine._hid_pending_identities == {}
+        assert engine._hid_pending_info == {}
         assert engine._locked_allows == {}
         assert engine._pending_review_cycles == {}
         assert engine._ruleset is None

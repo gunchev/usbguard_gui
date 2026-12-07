@@ -17,7 +17,7 @@ import usbguard_gui
 from usbguard_gui.dbus_client import USBGuardClient
 from usbguard_gui.decision import NOTIFY_WARNING, DecisionEngine, dialog_identity
 from usbguard_gui.device import Device, DeviceTarget, Persistence, PresenceEvent, enum_name
-from usbguard_gui.device_dialog import DeviceActionDialog
+from usbguard_gui.device_dialog import DEFAULT_TIMEOUT, DeviceActionDialog
 from usbguard_gui.device_list import DeviceListWindow
 from usbguard_gui.screensaver import ScreensaverMonitor
 from usbguard_gui.settings import Settings, SettingsProtocol
@@ -421,7 +421,7 @@ class USBGuardTrayApp:
         log.info("Device %s re-appeared as id %d -- the open dialog now targets it", identity, device.number)
         return True
 
-    def _show_device_dialog(self, device: Device) -> None:
+    def _show_device_dialog(self, device: Device, timeout: int = DEFAULT_TIMEOUT) -> None:
         # Don't open duplicate dialogs -- and don't re-notify either.  Keyed on
         # the device's identity rather than its daemon number: a device that
         # re-enumerates gets a fresh number every time, so the number-keyed
@@ -459,7 +459,7 @@ class USBGuardTrayApp:
             5000,
         )
 
-        self._open_device_dialog(device, review=False)
+        self._open_device_dialog(device, review=False, timeout=timeout)
 
     def _show_review_dialog(self, device: Device) -> None:
         """Ask the owner about a HID device revoked after unlock.
@@ -487,11 +487,11 @@ class USBGuardTrayApp:
                 log.info("Screen locked again -- closing review for device %d", dialog.device.number)
                 dialog.close()
 
-    def _open_device_dialog(self, device: Device, *, review: bool) -> None:
+    def _open_device_dialog(self, device: Device, *, review: bool, timeout: int = DEFAULT_TIMEOUT) -> None:
         """Create, register and show one action dialog; shared by prompt and review."""
         identity = dialog_identity(device)
         dialog = DeviceActionDialog(device, client=self._client, screensaver=self._screensaver,
-                                    settings=self._settings, review=review)
+                                    settings=self._settings, review=review, timeout=timeout)
         self._open_dialogs[device.number] = dialog
         self._open_dialog_identities[identity] = device.number
 

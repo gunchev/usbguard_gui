@@ -38,6 +38,12 @@ MAX_PENDING_UNLOCK_CYCLES = 32
 # that nobody asked for.
 MAX_PENDING_DECISIONS = 32
 
+# Seconds an ordinary device prompt waits for an absent owner.
+PROMPT_TIMEOUT = 30
+# Seconds the "you are at the machine" confirm prompt waits: another live
+# input exists, so there is no reason to hold the screen for long.
+CONFIRM_PROMPT_TIMEOUT = 16
+
 
 @dataclass(frozen=True)
 class _LockedAllow:
@@ -51,6 +57,20 @@ class _LockedAllow:
 
     number: int
     identity: str
+    via_port: str
+    #: Enumeration failed when this was armed, so it cannot be exempted later.
+    unverified: bool = False
+
+
+@dataclass
+class _UnlockReview:
+    """What one unlock cycle must resolve for the HID allows it revoked."""
+
+    allows: dict[str, _LockedAllow]
+    #: Input inventory taken at unlock, before the revoke calls.
+    inventory: list[InputNode] | None
+    #: Input inventory taken when the screen locked.
+    baseline: list[InputNode] | None
 
 
 def dialog_identity(device: Device) -> str:
@@ -78,7 +98,7 @@ class DecisionEngine(QObject):
     tests reach into it.
     """
 
-    show_dialog = pyqtSignal(object)  # Device to prompt for
+    show_dialog = pyqtSignal(object, int)  # Device to prompt for, timeout seconds
     dialog_retarget = pyqtSignal(object)  # Device whose open dialog must follow it
     notify = pyqtSignal(str, str, str, int)  # title, body, icon (NOTIFY_*), timeout
     schedule_lock = pyqtSignal()  # the deferred HID lock may be scheduled
@@ -100,9 +120,10 @@ class DecisionEngine(QObject):
         self._pending_decisions: dict[str, tuple[DeviceTarget, Persistence]] = {}
         self._screensaver_pending_devices: set[int] = set()
         self._hid_pending_devices: set[int] = set()
-        # Identity of each pending HID device, so an allow issued on lock can
-        # be remembered as a specific device rather than a reusable number.
-        self._hid_pending_identities: dict[int, str] = {}
+        # Device behind each pending HID id, so an allow issued on lock can be
+        # remembered as a specific device (identity, port) rather than a
+        # reusable number.
+        self._hid_pending_info: dict[int, Device] = {}
         # HID devices temporarily allowed while the screen was locked, keyed by
         # identity.  Unlock revokes them before offering any review.
         self._locked_allows: dict[str, _LockedAllow] = {}
@@ -117,8 +138,8 @@ class DecisionEngine(QObject):
         # resolved only by its own snapshot, arriving in any order.
         self._pending_unlock_cycles: dict[int, set[int]] = {}
         # Review lists carried by the same correlated fetch, keyed by the same
-        # request id: identity -> daemon id recorded when the allow happened.
-        self._pending_review_cycles: dict[int, dict[str, int]] = {}
+        # request id.
+        self._pending_review_cycles: dict[int, _UnlockReview] = {}
         self._next_unlock_cycle_id: int = 0
         self._permanent_allow_hashes: set[str] = set()
         # The last-known ruleset in daemon order, or None before the first
@@ -150,7 +171,7 @@ class DecisionEngine(QObject):
         """Start the prompt cooldown for this identity."""
         self._last_prompted_at[identity] = at
 
-    def _register_unlock_cycle(self, device_ids: set[int], review: dict[str, int] | None = None) -> int:
+    def _register_unlock_cycle(self, device_ids: set[int], review: _UnlockReview | None = None) -> int:
         """Record one deferred-unlock cycle and return the request id its fetch
         must carry.
 
@@ -167,7 +188,7 @@ class DecisionEngine(QObject):
         self._next_unlock_cycle_id += 1
         self._pending_unlock_cycles[cycle_id] = set(device_ids)
         if review:
-            self._pending_review_cycles[cycle_id] = dict(review)
+            self._pending_review_cycles[cycle_id] = review
         while len(self._pending_unlock_cycles) > MAX_PENDING_UNLOCK_CYCLES:
             oldest = next(iter(self._pending_unlock_cycles))
             dropped = self._pending_unlock_cycles.pop(oldest)
@@ -234,7 +255,7 @@ class DecisionEngine(QObject):
                                   for d in pending_devices)
                 self.notify.emit(f"{count} USB device(s) connected during absence", names, NOTIFY_INFO, 10000)
                 for device in pending_devices:
-                    self.show_dialog.emit(device)
+                    self.show_dialog.emit(device, PROMPT_TIMEOUT)
 
         if review:
             self._resolve_locked_allow_review(review, devices)
@@ -274,27 +295,34 @@ class DecisionEngine(QObject):
         if self._hid_pending_devices and self._screensaver.active:
             pending_ids = self._hid_pending_devices
             self._hid_pending_devices = set()
+            inventory = read_input_inventory()
             by_number = {d.number: d for d in devices}
             for device_number in pending_ids:
                 device = by_number.get(device_number)
-                if device is not None:
-                    self._client.apply_device_policy(device_number, DeviceTarget.ALLOW,
-                                                     persistence=Persistence.UNCHANGED)
-                    self._remember_auto_allow(device)
+                if device is None:
+                    continue
+                if not self._armed_device_may_be_only_keyboard(device, inventory):
+                    log.info("HID device %d no longer looks like the only keyboard -- deferring it",
+                             device_number)
+                    self._screensaver_pending_devices.add(device_number)
+                    continue
+                self._client.apply_device_policy(device_number, DeviceTarget.ALLOW,
+                                                 persistence=Persistence.UNCHANGED)
+                self._remember_auto_allow(device, unverified=inventory is None)
 
     def cancel_pending_device(self, device_id: int) -> None:
         """Invalidate deferred work and outstanding snapshots for one incarnation."""
         self._hid_pending_devices.discard(device_id)
-        self._hid_pending_identities.pop(device_id, None)
+        self._hid_pending_info.pop(device_id, None)
         self._screensaver_pending_devices.discard(device_id)
         for cycle_id, pending_ids in list(self._pending_unlock_cycles.items()):
             pending_ids.discard(device_id)
             review = self._pending_review_cycles.get(cycle_id)
             if review is not None:
-                for identity, number in list(review.items()):
-                    if number == device_id:
-                        del review[identity]
-                if not review:
+                for identity, record in list(review.allows.items()):
+                    if record.number == device_id:
+                        del review.allows[identity]
+                if not review.allows:
                     del self._pending_review_cycles[cycle_id]
             if not pending_ids and cycle_id not in self._pending_review_cycles:
                 del self._pending_unlock_cycles[cycle_id]
@@ -307,7 +335,7 @@ class DecisionEngine(QObject):
         daemon id.
         """
         self._live_devices.pop(device.number, None)
-        self._hid_pending_identities.pop(device.number, None)
+        self._hid_pending_info.pop(device.number, None)
         for identity, record in list(self._locked_allows.items()):
             if record.number == device.number:
                 del self._locked_allows[identity]
@@ -330,7 +358,7 @@ class DecisionEngine(QObject):
             return
         self._screensaver.lock()
 
-    def _remember_auto_allow(self, device: Device) -> None:
+    def _remember_auto_allow(self, device: Device, *, unverified: bool) -> None:
         """Remember a temporary HID allow made behind the lock.
 
         The unlock revokes these before offering any review.  A device the
@@ -340,14 +368,66 @@ class DecisionEngine(QObject):
         if device.hash and device.hash in self._permanent_allow_hashes:
             return
         identity = dialog_identity(device)
-        self._locked_allows[identity] = _LockedAllow(device.number, identity)
+        self._locked_allows[identity] = _LockedAllow(device.number, identity, device.via_port, unverified)
         log.info("HID device %s (id %d) auto-allowed behind the lock -- it is revoked at unlock",
                  identity, device.number)
 
-    def _revoke_locked_allows(self) -> dict[str, int]:
-        """Block every HID auto-allow and return the ones the owner should review."""
+    @staticmethod
+    def _input_key(node: InputNode) -> tuple[str, int, str | None]:
+        return node.name, node.bus, node.usb_port
+
+    @staticmethod
+    def _other_live_keyboard(device: Device, nodes: list[InputNode] | None) -> bool:
+        """Is a keyboard other than `device` live in this inventory?
+
+        None (enumeration failed) answers False: arming must fail open for
+        anti-lockout.
+        """
+        if nodes is None:
+            return False
+        port = device.via_port or None
+        return any(n.is_keyboard and n.usb_port != port for n in nodes)
+
+    def _has_other_live_input(self, device: Device) -> bool:
+        """Can some other live input operate a dialog right now?"""
+        nodes = read_input_inventory()
+        if nodes is None:
+            return False
+        port = device.via_port or None
+        return any((n.is_keyboard or n.can_click) and n.usb_port != port for n in nodes)
+
+    def _armed_device_may_be_only_keyboard(self, device: Device, inventory: list[InputNode] | None) -> bool:
+        """The union rule: no other keyboard now or in the lock-time baseline."""
+        return not (self._other_live_keyboard(device, inventory)
+                    or self._other_live_keyboard(device, self._input_baseline))
+
+    def _may_exempt(self, record: _LockedAllow, review: _UnlockReview) -> bool:
+        """Did this armed device provably carry the unlock password?
+
+        Requires a verified cycle, an inventory taken at unlock, a baseline
+        from the lock, the device owning the only live keyboard, no baseline
+        keyboard vanished, and no touchscreen (an on-screen keyboard can type
+        the password too).
+        """
+        if record.unverified or review.inventory is None or review.baseline is None:
+            return False
+        port = record.via_port or None
+        keyboards = [n for n in review.inventory if n.is_keyboard]
+        if not keyboards or any(n.usb_port != port for n in keyboards):
+            return False
+        baseline = {self._input_key(n) for n in review.baseline if n.is_keyboard}
+        current = {self._input_key(n) for n in review.inventory if n.is_keyboard}
+        if not baseline <= current:
+            return False
+        return not any(n.is_touchscreen for n in review.inventory)
+
+    def _revoke_locked_allows(self) -> _UnlockReview | None:
+        """Block every HID auto-allow and describe what the unlock must resolve."""
         if not self._locked_allows:
-            return {}
+            return None
+        # Taken before the block calls: once the device is blocked its input
+        # node is gone, and the exemption would have nothing to compare.
+        inventory = read_input_inventory()
         if not self._client.connected:
             log.warning("Cannot revoke %d HID allow(s): USBGuard daemon disconnected",
                         len(self._locked_allows))
@@ -359,18 +439,20 @@ class DecisionEngine(QObject):
                 NOTIFY_WARNING,
                 15000,
             )
-            return {}
+            return None
         already_queued = {identity for review in self._pending_review_cycles.values()
-                          for identity in review}
-        review: dict[str, int] = {}
+                          for identity in review.allows}
+        allows: dict[str, _LockedAllow] = {}
         for identity, record in list(self._locked_allows.items()):
             if identity in already_queued:
                 continue
             log.info("Revoking HID auto-allow for %s (device %d) after unlock", identity, record.number)
             self._client.apply_device_policy(record.number, DeviceTarget.BLOCK,
                                              persistence=Persistence.UNCHANGED)
-            review[identity] = record.number
-        return review
+            allows[identity] = record
+        if not allows:
+            return None
+        return _UnlockReview(allows, inventory, self._input_baseline)
 
     def _register_unlock_fetch(self) -> int | None:
         """Revoke HID auto-allows and register the snapshot that resolves them.
@@ -380,23 +462,23 @@ class DecisionEngine(QObject):
         queue the new cycle together with the outstanding ones.
         """
         review = self._revoke_locked_allows()
-        if not self._screensaver_pending_devices and not review:
+        if not self._screensaver_pending_devices and review is None:
             return None
         cycle_id = self._register_unlock_cycle(self._screensaver_pending_devices, review)
         self._screensaver_pending_devices.clear()
         return cycle_id
 
-    def _resolve_locked_allow_review(self, review: dict[str, int], devices: list[Device]) -> None:
+    def _resolve_locked_allow_review(self, review: _UnlockReview, devices: list[Device]) -> None:
         """Confirm a locked HID allow was revoked before offering the review.
 
         The snapshot is the only trustworthy presence and identity check: a
         daemon id is reused after unplug.  Only a device that is still the one
-        we allowed and is now blocked is handed to the owner.  Still allowed
-        means the revoke did not stick, so it is retried and never offered as a
-        one-click Keep.
+        we allowed and is now blocked is exempted or handed to the owner.
+        Still allowed means the revoke did not stick, so it is retried and
+        never offered as a one-click Keep.
         """
         by_identity = {dialog_identity(d): d for d in devices}
-        for identity in review:
+        for identity, record in review.allows.items():
             if identity not in self._locked_allows:
                 # Removed, permanently allowed or already decided while the
                 # snapshot was in flight: nothing left to revoke or review.
@@ -414,7 +496,8 @@ class DecisionEngine(QObject):
                 log.warning("Device %s is still allowed after the unlock revoke -- retrying block", identity)
                 self._client.apply_device_policy(device.number, DeviceTarget.BLOCK,
                                                  persistence=Persistence.UNCHANGED)
-                self._locked_allows[identity] = _LockedAllow(device.number, identity)
+                self._locked_allows[identity] = _LockedAllow(device.number, identity, device.via_port,
+                                                             record.unverified)
                 self.notify.emit(
                     HID_REVOKE_FAILED_NOTICE_TITLE,
                     f"Device {device.number} is still active after unlock. The block was "
@@ -422,6 +505,13 @@ class DecisionEngine(QObject):
                     NOTIFY_WARNING,
                     10000,
                 )
+                continue
+            if self._may_exempt(record, review):
+                self._locked_allows.pop(identity, None)
+                log.info("HID device %s carried the password as the only live keyboard -- exempt",
+                         identity)
+                self._client.apply_device_policy(device.number, DeviceTarget.ALLOW,
+                                                 persistence=Persistence.UNCHANGED)
                 continue
             self._locked_allows.pop(identity, None)
             self.review_locked_allow.emit(device)
@@ -449,10 +539,18 @@ class DecisionEngine(QObject):
         pending_ids = list(self._hid_pending_devices)
         self._hid_pending_devices = set()
         for device_number in pending_ids:
-            identity = self._hid_pending_identities.pop(device_number, "")
+            device = self._hid_pending_info.pop(device_number, None)
+            if device is not None and not self._armed_device_may_be_only_keyboard(device,
+                                                                                  self._input_baseline):
+                log.info("HID device %d no longer looks like the only keyboard -- deferring it",
+                         device_number)
+                self._screensaver_pending_devices.add(device_number)
+                continue
             self._client.apply_device_policy(device_number, DeviceTarget.ALLOW, persistence=Persistence.UNCHANGED)
-            if identity:
-                self._locked_allows[identity] = _LockedAllow(device_number, identity)
+            if device is not None:
+                identity = dialog_identity(device)
+                self._locked_allows[identity] = _LockedAllow(
+                    device_number, identity, device.via_port, unverified=self._input_baseline is None)
 
     def on_lock_availability_changed(self, available: bool) -> None:
         """Track lock availability; notice the user on the first confirmed
@@ -723,34 +821,49 @@ class DecisionEngine(QObject):
             hid_special_treatment = False
         if hid_special_treatment:
             if self._screensaver.active:
-                log.info(
-                    "HID device %d inserted while screen locked, allowing temporarily so it can unlock",
-                    device.number,
+                inventory = read_input_inventory()
+                if not self._armed_device_may_be_only_keyboard(device, inventory):
+                    log.info("HID device %d inserted while locked, but another keyboard is live -- "
+                             "deferring it to the unlock prompt", device.number)
+                else:
+                    log.info(
+                        "HID device %d inserted while screen locked, allowing temporarily so it can unlock",
+                        device.number,
+                    )
+                    self._client.apply_device_policy(device.number, DeviceTarget.ALLOW,
+                                                     persistence=Persistence.UNCHANGED)
+                    self._remember_auto_allow(device, unverified=inventory is None)
+                    return
+            else:
+                # Unlocked: if another live input can answer a prompt, the user
+                # is at the machine and there is nothing to lock for.
+                if self._has_other_live_input(device):
+                    log.info("HID device %d inserted while unlocked with another live input -- prompting",
+                             device.number)
+                    self.show_dialog.emit(device, CONFIRM_PROMPT_TIMEOUT)
+                    return
+                # Skip HID treatment for devices that are already whitelisted
+                # (matching a permanent allow rule from the daemon's policy).
+                if device.hash and device.hash in self._permanent_allow_hashes:
+                    log.debug("DevicePresenceChanged: id=%d skipped (permanent allow hash match)",
+                              device.number)
+                    return
+                self._hid_pending_devices.add(device.number)
+                self._hid_pending_info[device.number] = device
+                self.notify.emit(
+                    HID_ATTACHED_NOTICE_TITLE,
+                    "Locking screen. Enter your password to activate the device. "
+                    "If you did not attach a keyboard, check for malicious devices.",
+                    NOTIFY_WARNING,
+                    5000,
                 )
-                self._client.apply_device_policy(device.number, DeviceTarget.ALLOW, persistence=Persistence.UNCHANGED)
-                self._remember_auto_allow(device)
+                # Never restart an already-running lock timer: a second HID insert
+                # would push the first device's lock back by another full delay.
+                # _hid_pending_devices already covers every waiting device, so the
+                # earliest scheduled lock serves them all.  The QTimer lives
+                # app-side; its schedule_lock slot owns the isActive guard.
+                self.schedule_lock.emit()
                 return
-            # Skip HID treatment for devices that are already whitelisted
-            # (matching a permanent allow rule from the daemon's policy).
-            if device.hash and device.hash in self._permanent_allow_hashes:
-                log.debug("DevicePresenceChanged: id=%d skipped (permanent allow hash match)", device.number)
-                return
-            self._hid_pending_devices.add(device.number)
-            self._hid_pending_identities[device.number] = dialog_identity(device)
-            self.notify.emit(
-                HID_ATTACHED_NOTICE_TITLE,
-                "Locking screen. Enter your password to activate the device. "
-                "If you did not attach a keyboard, check for malicious devices.",
-                NOTIFY_WARNING,
-                5000,
-            )
-            # Never restart an already-running lock timer: a second HID insert
-            # would push the first device's lock back by another full delay.
-            # _hid_pending_devices already covers every waiting device, so the
-            # earliest scheduled lock serves them all.  The QTimer lives
-            # app-side; its schedule_lock slot owns the isActive guard.
-            self.schedule_lock.emit()
-            return
         elif has_hid and hid_treatment_enabled and not rule_suppressed:
             # lock_inhibited or not lock_available — fall through to the
             # normal prompt path
@@ -767,4 +880,4 @@ class DecisionEngine(QObject):
             log.info("Device %d inserted while screen locked, deferring", device.number)
             return
 
-        self.show_dialog.emit(device)
+        self.show_dialog.emit(device, PROMPT_TIMEOUT)
