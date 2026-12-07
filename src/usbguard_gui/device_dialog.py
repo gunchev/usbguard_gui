@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from PyQt6.QtCore import Qt, QTimer
+from PyQt6.QtCore import Qt, QTimer, pyqtSignal
+from PyQt6.QtGui import QCloseEvent
 from PyQt6.QtWidgets import QDialog, QDialogButtonBox, QFormLayout, QLabel, QMessageBox, QPushButton, QVBoxLayout
 
 from usbguard_gui.device import Device, DeviceTarget, Persistence
@@ -32,12 +33,11 @@ class DeviceActionDialog(QDialog):
 
     def __init__(self, device: Device, client: USBGuardClient, parent: QWidget | None = None,
                  timeout: int = DEFAULT_TIMEOUT, screensaver: ScreensaverMonitor | None = None,
-                 *, settings: SettingsProtocol, review: bool = False) -> None:
+                 *, settings: SettingsProtocol) -> None:
         super().__init__(parent)
         self.device = device
         self._client = client
         self._settings = settings
-        self._review = review
         self._result_target: DeviceTarget | None = None
         self._persistence: Persistence = Persistence.UNCHANGED
         self._remaining = timeout
@@ -55,21 +55,9 @@ class DeviceActionDialog(QDialog):
         layout = QVBoxLayout(self)
 
         # Title
-        if self._review:
-            self.setWindowTitle("USB Device Attached While Locked")
-            title = QLabel("<big><b>USB Device Attached While You Were Away</b></big>")
-        else:
-            title = QLabel("<big><b>New USB Device Inserted</b></big>")
+        title = QLabel("<big><b>New USB Device Inserted</b></big>")
         title.setAlignment(Qt.AlignmentFlag.AlignCenter)
         layout.addWidget(title)
-
-        if self._review:
-            explanation = QLabel(
-                "This HID device was activated so you could unlock the screen, and it has "
-                "been disabled again. Keep it only if you recognise it."
-            )
-            explanation.setWordWrap(True)
-            layout.addWidget(explanation)
 
         # Device info form
         self._device_form = QFormLayout()
@@ -111,12 +99,6 @@ class DeviceActionDialog(QDialog):
         # deciding, instead of triggering an allow action.
         self._btn_close.setDefault(True)
 
-        # The review's Keep is deliberately the smallest allow: the device was
-        # just revoked, and a permanent rule from a prompt that the owner may
-        # not have expected is too much.  Permanence stays in the device list.
-        if self._review:
-            self._btn_allow_always.hide()
-
         self.finished.connect(self._on_finished_cleanup)
 
     def _update_device_details(self) -> None:
@@ -152,11 +134,6 @@ class DeviceActionDialog(QDialog):
     @property
     def device_present(self) -> bool:
         return self._device_present
-
-    @property
-    def is_review(self) -> bool:
-        """Whether this dialog is the post-unlock review of a revoked device."""
-        return self._review
 
     def _on_finished_cleanup(self) -> None:
         """Release the dialog exactly once.
@@ -199,9 +176,6 @@ class DeviceActionDialog(QDialog):
             # long they have before the dialog closes on them.
             self._timeout_label.setText("Device disconnected - your choice applies when it returns "
                                         f"(auto-close in {self._remaining}s)")
-            return
-        if self._review:
-            self._timeout_label.setText(f"Auto-close in {self._remaining}s (the device stays blocked)")
             return
         self._timeout_label.setText(f"Auto-close in {self._remaining}s (no action is applied)")
 
@@ -265,3 +239,97 @@ class DeviceActionDialog(QDialog):
     def persistence(self) -> Persistence:
         """What the chosen action does to the device's permanent rule."""
         return self._persistence
+
+
+class QuarantineDialog(QDialog):
+    """Persistent warning for a HID device that was revoked at unlock.
+
+    The device is already blocked when this opens, so the buttons cannot be
+    answered by the device they are about.  There is no timeout, no Escape and
+    no default Allow: only an explicit click resolves it.
+    """
+
+    keep_once = pyqtSignal()
+    keep_always = pyqtSignal()
+    block_always = pyqtSignal()
+
+    def __init__(self, *, name: str, device_id: str, port: str, present: bool,
+                 parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._allow_close = False
+        self.setWindowTitle("HID device disabled after unlock")
+        self.setWindowFlags(self.windowFlags() | Qt.WindowType.WindowStaysOnTopHint)
+        self.setMinimumWidth(440)
+
+        layout = QVBoxLayout(self)
+        title = QLabel("<big><b>HID Device Was Active While You Were Away</b></big>")
+        title.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        layout.addWidget(title)
+
+        explanation = QLabel(
+            "It was activated so you could unlock the screen and has been disabled again. "
+            "Keep it only if you recognise it."
+        )
+        explanation.setWordWrap(True)
+        layout.addWidget(explanation)
+
+        form = QFormLayout()
+        self._port_label = self._plain_label(port)
+        form.addRow("Name:", self._plain_label(name))
+        form.addRow("USB ID:", self._plain_label(device_id))
+        form.addRow("Port:", self._port_label)
+        layout.addLayout(form)
+
+        self._status = QLabel()
+        self._status.setWordWrap(True)
+        layout.addWidget(self._status)
+
+        buttons = QDialogButtonBox()
+        self._btn_keep_once = QPushButton("Keep Once")
+        self._btn_keep_always = QPushButton("Keep Always")
+        self._btn_block_always = QPushButton("Block Always")
+        for button, role in ((self._btn_keep_once, QDialogButtonBox.ButtonRole.AcceptRole),
+                             (self._btn_keep_always, QDialogButtonBox.ButtonRole.AcceptRole),
+                             (self._btn_block_always, QDialogButtonBox.ButtonRole.RejectRole)):
+            buttons.addButton(button, role)
+            button.setAutoDefault(False)
+        layout.addWidget(buttons)
+
+        self._btn_keep_once.clicked.connect(lambda: self.keep_once.emit())
+        self._btn_keep_always.clicked.connect(lambda: self.keep_always.emit())
+        self._btn_block_always.clicked.connect(lambda: self.block_always.emit())
+
+        self.set_present(present, port)
+
+    @staticmethod
+    def _plain_label(text: str) -> QLabel:
+        label = QLabel(text or "(unknown)")
+        label.setTextFormat(Qt.TextFormat.PlainText)
+        return label
+
+    def set_present(self, present: bool, port: str | None = None) -> None:
+        """Update the device state; Keep is only possible while it is present."""
+        if port is not None:
+            self._port_label.setText(port or "(unknown)")
+        self._btn_keep_once.setEnabled(present)
+        self._btn_keep_always.setEnabled(present)
+        self._status.setText(
+            "" if present else
+            "The device is unplugged. Plug it back in to keep it, or block it permanently."
+        )
+
+    def allow_close(self) -> None:
+        """Close from the app once the quarantine entry was resolved."""
+        self._allow_close = True
+        self.close()
+
+    def reject(self) -> None:
+        """Escape and the window manager's close do nothing: the warning is persistent."""
+        if self._allow_close:
+            super().reject()
+
+    def closeEvent(self, event: QCloseEvent) -> None:
+        if self._allow_close:
+            super().closeEvent(event)
+        else:
+            event.ignore()

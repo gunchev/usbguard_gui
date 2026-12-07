@@ -73,6 +73,30 @@ class _UnlockReview:
     baseline: list[InputNode] | None
 
 
+#: Port-agnostic device identity for quarantine: an identical unit replugged on
+#: another port still reaches the same warning.
+QuarantineKey = tuple[str, str, str]  # (id, serial, hash)
+
+
+def quarantine_key(device: Device) -> QuarantineKey:
+    """The quarantine identity of a device: (id, serial, hash)."""
+    return device.id, device.serial, device.hash
+
+
+@dataclass
+class QuarantineEntry:
+    """A HID allow revoked at unlock, waiting for the owner's decision."""
+
+    key: QuarantineKey
+    number: int
+    name: str
+    device_id: str
+    port: str
+    parent_hash: str
+    raw_rule: str
+    present: bool = True
+
+
 def dialog_identity(device: Device) -> str:
     """A device/topology key that survives re-enumeration on the same port.
 
@@ -102,7 +126,9 @@ class DecisionEngine(QObject):
     dialog_retarget = pyqtSignal(object)  # Device whose open dialog must follow it
     notify = pyqtSignal(str, str, str, int)  # title, body, icon (NOTIFY_*), timeout
     schedule_lock = pyqtSignal()  # the deferred HID lock may be scheduled
-    review_locked_allow = pyqtSignal(object)  # Device revoked after unlock, owner should review it
+    quarantine_opened = pyqtSignal(object)  # QuarantineEntry needs a persistent warning
+    quarantine_updated = pyqtSignal(object)  # QuarantineEntry changed (present/port)
+    quarantine_closed = pyqtSignal(object)  # QuarantineKey resolved
 
     def __init__(self, client: USBGuardClient, screensaver: ScreensaverMonitor, settings: SettingsProtocol,
                  parent: QObject | None = None) -> None:
@@ -127,6 +153,8 @@ class DecisionEngine(QObject):
         # HID devices temporarily allowed while the screen was locked, keyed by
         # identity.  Unlock revokes them before offering any review.
         self._locked_allows: dict[str, _LockedAllow] = {}
+        # Revoked HID allows waiting for the owner, keyed port-agnostically.
+        self._quarantined: dict[QuarantineKey, QuarantineEntry] = {}
         # Outstanding screensaver-unlock cycles, keyed by the request id of the
         # fetch_devices() call whose snapshot answers that cycle.  A FIFO list
         # here had to assume that every list_devices_result on the shared signal
@@ -339,10 +367,104 @@ class DecisionEngine(QObject):
         for identity, record in list(self._locked_allows.items()):
             if record.number == device.number:
                 del self._locked_allows[identity]
+        entry = self._quarantined.get(quarantine_key(device))
+        if entry is not None:
+            entry.present = False
+            entry.number = device.number
+            self.quarantine_updated.emit(entry)
 
     def on_device_updated(self, device: Device) -> None:
         """Track the current rule for a present device (USBGuard UPDATE)."""
         self._live_devices[device.number] = device
+
+    def keep_quarantined(self, key: QuarantineKey, *, always: bool = False) -> None:
+        """The owner recognises a quarantined device: restore it.
+
+        ``always`` writes a permanent allow; otherwise the allow is
+        ``UNCHANGED`` so the decision leaves no rule behind.
+        """
+        entry = self._quarantined.get(key)
+        if entry is None or not entry.present:
+            return
+        persistence = Persistence.ALWAYS if always else Persistence.UNCHANGED
+        self._client.apply_device_policy(entry.number, DeviceTarget.ALLOW, persistence,
+                                         entry.raw_rule if always else None)
+        self._resolve_quarantine(key)
+
+    def block_quarantined(self, key: QuarantineKey) -> None:
+        """The owner rejects a quarantined device: write a permanent block."""
+        entry = self._quarantined.get(key)
+        if entry is None:
+            return
+        if not self._client.connected:
+            self.notify.emit(
+                HID_REVOKE_FAILED_NOTICE_TITLE,
+                "The HID device could not be blocked permanently: the USBGuard daemon is "
+                "disconnected. It stays blocked for now; try again when the daemon is back.",
+                NOTIFY_WARNING,
+                10000,
+            )
+            return
+        self._client.persist_rule(entry.number, DeviceTarget.BLOCK,
+                                  entry.raw_rule or self._synthesized_quarantine_rule(entry))
+        self._resolve_quarantine(key)
+
+    @staticmethod
+    def _synthesized_quarantine_rule(entry: QuarantineEntry) -> str:
+        """A block rule from the stored identity when no raw rule is left."""
+        device_id, serial, device_hash = entry.key
+        return (f'block id {device_id} serial "{serial}" hash "{device_hash}" '
+                f'parent-hash "{entry.parent_hash}" via-port "{entry.port}"')
+
+    def _resolve_quarantine(self, key: QuarantineKey) -> None:
+        if self._quarantined.pop(key, None) is not None:
+            self.quarantine_closed.emit(key)
+
+    def _quarantine(self, device: Device) -> None:
+        """Put a revoked device in front of the owner until they decide."""
+        key = quarantine_key(device)
+        entry = QuarantineEntry(
+            key=key,
+            number=device.number,
+            name=device.name,
+            device_id=device.id,
+            port=device.via_port,
+            parent_hash=device.parent_hash,
+            raw_rule=device.raw_rule,
+        )
+        existing = self._quarantined.get(key)
+        self._quarantined[key] = entry
+        if existing is None:
+            self.quarantine_opened.emit(entry)
+        else:
+            self.quarantine_updated.emit(entry)
+
+    def _handle_quarantine_replug(self, device: Device) -> bool:
+        """A quarantined device came back while unlocked: re-allow it.
+
+        A replug is the design's recovery when the owner has no other input.
+        While the screen is locked it is not confirmation: the normal flow
+        runs and the entry stays for the next unlock.
+        """
+        key = quarantine_key(device)
+        entry = self._quarantined.get(key)
+        if entry is None or self._screensaver.active:
+            return False
+        if dialog_identity(device) in self._pending_decisions:
+            return False
+        log.info("Quarantined HID device %s returned as id %d -- re-allowing", key, device.number)
+        if entry.port != (device.via_port or ""):
+            self.notify.emit(
+                "HID device returned on another port",
+                f"The device you were warned about is back on port {device.via_port or '(unknown)'} "
+                f"instead of {entry.port or '(unknown)'}. An identical unit on another port cannot "
+                "be told apart from the original.",
+                NOTIFY_WARNING,
+                10000,
+            )
+        self._client.apply_device_policy(device.number, DeviceTarget.ALLOW, Persistence.UNCHANGED)
+        self._resolve_quarantine(key)
+        return True
 
     def lock_for_pending_hid(self) -> None:
         """Lock the screen for a deferred HID insert, unless every triggering
@@ -514,7 +636,7 @@ class DecisionEngine(QObject):
                                                  persistence=Persistence.UNCHANGED)
                 continue
             self._locked_allows.pop(identity, None)
-            self.review_locked_allow.emit(device)
+            self._quarantine(device)
 
     def on_screensaver_unlocked(self, active: bool) -> None:
         """Screen unlocked: revoke HID auto-allows first, then collect the
@@ -776,6 +898,11 @@ class DecisionEngine(QObject):
         # device heading for the lock-first flow, used to skip straight past
         # the queue and do the default instead.
         if self.apply_pending_decision(device):
+            return
+
+        # A quarantined device that returns while unlocked is the design's
+        # replug recovery; a queued decision above still outranks it.
+        if self._handle_quarantine_replug(device):
             return
 
         # Use the target from the signal directly — more reliable than

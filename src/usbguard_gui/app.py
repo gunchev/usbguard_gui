@@ -15,9 +15,9 @@ from PyQt6.QtWidgets import QApplication, QMenu, QMessageBox, QSystemTrayIcon
 
 import usbguard_gui
 from usbguard_gui.dbus_client import USBGuardClient
-from usbguard_gui.decision import NOTIFY_WARNING, DecisionEngine, dialog_identity
+from usbguard_gui.decision import NOTIFY_WARNING, DecisionEngine, QuarantineEntry, QuarantineKey, dialog_identity
 from usbguard_gui.device import Device, DeviceTarget, Persistence, PresenceEvent, enum_name
-from usbguard_gui.device_dialog import DEFAULT_TIMEOUT, DeviceActionDialog
+from usbguard_gui.device_dialog import DEFAULT_TIMEOUT, DeviceActionDialog, QuarantineDialog
 from usbguard_gui.device_list import DeviceListWindow
 from usbguard_gui.screensaver import ScreensaverMonitor
 from usbguard_gui.settings import Settings, SettingsProtocol
@@ -89,6 +89,7 @@ class USBGuardTrayApp:
         self._device_list_window: DeviceListWindow | None = None
         self._open_dialogs: dict[int, DeviceActionDialog] = {}
         self._open_dialog_identities: dict[str, int] = {}
+        self._quarantine_dialogs: dict[QuarantineKey, QuarantineDialog] = {}
 
         # Reconnect timer with exponential backoff. Single-shot: each failed
         # attempt (connection_changed(False)) reschedules it with a doubled
@@ -166,7 +167,9 @@ class USBGuardTrayApp:
         self._screensaver.active_changed.connect(self._on_screen_active_changed)
         self._screensaver.connection_changed.connect(self._engine.on_lock_availability_changed)
         self._engine.show_dialog.connect(self._show_device_dialog)
-        self._engine.review_locked_allow.connect(self._show_review_dialog)
+        self._engine.quarantine_opened.connect(self._on_quarantine_opened)
+        self._engine.quarantine_updated.connect(self._on_quarantine_updated)
+        self._engine.quarantine_closed.connect(self._on_quarantine_closed)
         self._engine.notify.connect(self._on_engine_notify)
         self._engine.dialog_retarget.connect(self._retarget_device_dialog)
         self._engine.schedule_lock.connect(self._schedule_hid_lock)
@@ -459,39 +462,45 @@ class USBGuardTrayApp:
             5000,
         )
 
-        self._open_device_dialog(device, review=False, timeout=timeout)
+        self._open_device_dialog(device, timeout=timeout)
 
-    def _show_review_dialog(self, device: Device) -> None:
-        """Ask the owner about a HID device revoked after unlock.
-
-        The engine emits this only after the device is confirmed blocked, so
-        the prompt cannot be answered by the device it is about.  A dialog
-        already open for the same identity is retargeted instead of stacked.
-        """
-        if self._retarget_device_dialog(device):
+    def _on_quarantine_opened(self, entry: QuarantineEntry) -> None:
+        """Open the persistent warning for a HID device revoked at unlock."""
+        if entry.key in self._quarantine_dialogs:
+            self._on_quarantine_updated(entry)
             return
-        log.info("Reviewing revoked HID device %d (identity %s)", device.number, dialog_identity(device))
-        self._open_device_dialog(device, review=True)
+        dialog = QuarantineDialog(name=entry.name, device_id=entry.device_id,
+                                  port=entry.port, present=entry.present)
+        dialog.keep_once.connect(lambda key=entry.key: self._engine.keep_quarantined(key))
+        dialog.keep_always.connect(lambda key=entry.key: self._engine.keep_quarantined(key, always=True))
+        dialog.block_always.connect(lambda key=entry.key: self._engine.block_quarantined(key))
+        self._quarantine_dialogs[entry.key] = dialog
+        dialog.show()
+
+    def _on_quarantine_updated(self, entry: QuarantineEntry) -> None:
+        dialog = self._quarantine_dialogs.get(entry.key)
+        if dialog is not None:
+            dialog.set_present(entry.present, entry.port)
+
+    def _on_quarantine_closed(self, key: QuarantineKey) -> None:
+        dialog = self._quarantine_dialogs.pop(key, None)
+        if dialog is not None:
+            dialog.allow_close()
 
     def _on_screen_active_changed(self, active: bool) -> None:
-        """Close review prompts when the screen locks again.
+        """Keep quarantine warnings on the unlocked side of the lock.
 
-        A review belongs to the unlocked session.  Left open over a lock
-        screen it would offer Keep on a device with nobody authenticated in
-        front of it.
+        The warning belongs to the session: while the screen is locked it is
+        hidden (the entry survives) and shown again on unlock.
         """
-        if not active:
-            return
-        for dialog in list(self._open_dialogs.values()):
-            if dialog.is_review:
-                log.info("Screen locked again -- closing review for device %d", dialog.device.number)
-                dialog.close()
+        for dialog in self._quarantine_dialogs.values():
+            dialog.setVisible(not active)
 
-    def _open_device_dialog(self, device: Device, *, review: bool, timeout: int = DEFAULT_TIMEOUT) -> None:
-        """Create, register and show one action dialog; shared by prompt and review."""
+    def _open_device_dialog(self, device: Device, *, timeout: int = DEFAULT_TIMEOUT) -> None:
+        """Create, register and show one action dialog."""
         identity = dialog_identity(device)
         dialog = DeviceActionDialog(device, client=self._client, screensaver=self._screensaver,
-                                    settings=self._settings, review=review, timeout=timeout)
+                                    settings=self._settings, timeout=timeout)
         self._open_dialogs[device.number] = dialog
         self._open_dialog_identities[identity] = device.number
 

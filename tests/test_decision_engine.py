@@ -12,7 +12,7 @@ from conftest import IR_RULE, KEYBOARD_RULE
 from fakes import _FakeScreensaver, _FakeSettings
 
 from usbguard_gui.app import USBGuardTrayApp
-from usbguard_gui.decision import CONFIRM_PROMPT_TIMEOUT, MAX_PENDING_DECISIONS, dialog_identity
+from usbguard_gui.decision import CONFIRM_PROMPT_TIMEOUT, MAX_PENDING_DECISIONS, dialog_identity, quarantine_key
 from usbguard_gui.device import Device, DeviceTarget, Persistence, PresenceEvent
 from usbguard_gui.device_dialog import DeviceActionDialog
 from usbguard_gui.input_inventory import InputNode
@@ -635,9 +635,9 @@ class TestArmingAndExemption:
         fake_screensaver.active_changed.emit(False)  # reads the unlock inventory
         return device
 
-    def _resolve(self, tray_app, fake_client, device: Device) -> list[Device]:
-        seen: list[Device] = []
-        tray_app._engine.review_locked_allow.connect(seen.append)
+    def _resolve(self, tray_app, fake_client, device: Device) -> list:
+        seen: list = []
+        tray_app._engine.quarantine_opened.connect(seen.append)
         cycle_id = fake_client.fetch_devices_calls[-1]
         fake_client.list_devices_correlated.emit(cycle_id, [Device.from_dbus(1, device.raw_rule)])
         return seen
@@ -1246,7 +1246,7 @@ class TestLockedHidAllowsAreRevokedAtUnlock:
     The password that ends the lock proves a person returned, not which device
     typed it.  Every automatic allow path must therefore leave a record that
     the unlock turns into a BLOCK, and only a device confirmed blocked may be
-    offered back to the owner as a one-click Keep.
+    put in front of the owner as a quarantine warning.
     """
 
     def _insert_while_locked(self, fake_client, fake_screensaver, number: int = 1) -> Device:
@@ -1264,25 +1264,26 @@ class TestLockedHidAllowsAreRevokedAtUnlock:
         return fake_client.fetch_devices_calls[-1]
 
     @staticmethod
-    def _collect_reviews(tray_app) -> list[Device]:
-        seen: list[Device] = []
-        tray_app._engine.review_locked_allow.connect(seen.append)
+    def _collect_quarantines(tray_app) -> list:
+        seen: list = []
+        tray_app._engine.quarantine_opened.connect(seen.append)
         return seen
 
-    def test_insert_while_locked_is_revoked_then_reviewed(self, tray_app, fake_client, fake_screensaver) -> None:
+    def test_insert_while_locked_is_revoked_then_quarantined(self, tray_app, fake_client,
+                                                             fake_screensaver) -> None:
         device = self._insert_while_locked(fake_client, fake_screensaver)
         identity = dialog_identity(device)
         assert identity in tray_app._engine._locked_allows
-        seen = self._collect_reviews(tray_app)
+        seen = self._collect_quarantines(tray_app)
 
         cycle_id = self._unlock(fake_client, fake_screensaver)
 
         assert fake_client.apply_policy_calls == [
             (1, DeviceTarget.ALLOW, Persistence.UNCHANGED),
             (1, DeviceTarget.BLOCK, Persistence.UNCHANGED),
-        ], "the allow must be revoked at unlock, before any review"
+        ], "the allow must be revoked at unlock, before any warning"
         fake_client.list_devices_correlated.emit(cycle_id, [Device.from_dbus(1, device.raw_rule)])
-        assert [d.number for d in seen] == [1]
+        assert [entry.number for entry in seen] == [1]
         assert identity not in tray_app._engine._locked_allows
 
     def test_pending_hid_allowed_on_lock_is_revoked_at_unlock(self, tray_app, fake_client,
@@ -1299,12 +1300,12 @@ class TestLockedHidAllowsAreRevokedAtUnlock:
         fake_screensaver.active_changed.emit(True)
         assert dialog_identity(device) in tray_app._engine._locked_allows
 
-        seen = self._collect_reviews(tray_app)
+        seen = self._collect_quarantines(tray_app)
         cycle_id = self._unlock(fake_client, fake_screensaver)
 
         assert (1, DeviceTarget.BLOCK, Persistence.UNCHANGED) in fake_client.apply_policy_calls
         fake_client.list_devices_correlated.emit(cycle_id, [Device.from_dbus(1, device.raw_rule)])
-        assert [d.number for d in seen] == [1]
+        assert [entry.number for entry in seen] == [1]
 
     def test_safety_net_allow_is_revoked_at_unlock(self, tray_app, fake_client, fake_screensaver) -> None:
         device = _make_hid_device(1)
@@ -1313,12 +1314,12 @@ class TestLockedHidAllowsAreRevokedAtUnlock:
         fake_client.list_devices_result.emit([device])
         assert dialog_identity(device) in tray_app._engine._locked_allows
 
-        seen = self._collect_reviews(tray_app)
+        seen = self._collect_quarantines(tray_app)
         cycle_id = self._unlock(fake_client, fake_screensaver)
 
         assert (1, DeviceTarget.BLOCK, Persistence.UNCHANGED) in fake_client.apply_policy_calls
         fake_client.list_devices_correlated.emit(cycle_id, [device])
-        assert [d.number for d in seen] == [1]
+        assert [entry.number for entry in seen] == [1]
 
     def test_a_permanent_allow_is_not_revoked(self, tray_app, fake_client, fake_screensaver) -> None:
         tray_app._engine._permanent_allow_hashes.add("abc123")
@@ -1348,7 +1349,7 @@ class TestLockedHidAllowsAreRevokedAtUnlock:
                                                                mocker) -> None:
         show = mocker.patch.object(tray_app._tray, "showMessage")
         device = self._insert_while_locked(fake_client, fake_screensaver)
-        seen = self._collect_reviews(tray_app)
+        seen = self._collect_quarantines(tray_app)
         cycle_id = self._unlock(fake_client, fake_screensaver)
         allowed = Device.from_dbus(1, device.raw_rule.replace("block ", "allow ", 1))
 
@@ -1360,10 +1361,10 @@ class TestLockedHidAllowsAreRevokedAtUnlock:
         assert len(blocks) == 2, "the block is retried on the current id"
         assert any(c.args[0] == HID_REVOKE_FAILED_NOTICE_TITLE for c in show.call_args_list)
 
-    def test_a_different_device_on_the_same_id_is_not_reviewed(self, tray_app, fake_client,
-                                                               fake_screensaver) -> None:
+    def test_a_different_device_on_the_same_id_is_not_quarantined(self, tray_app, fake_client,
+                                                                  fake_screensaver) -> None:
         device = self._insert_while_locked(fake_client, fake_screensaver)
-        seen = self._collect_reviews(tray_app)
+        seen = self._collect_quarantines(tray_app)
         cycle_id = self._unlock(fake_client, fake_screensaver)
         impostor = Device.from_dbus(1, device.raw_rule.replace('hash "abc123"', 'hash "impostor"'))
 
@@ -1372,10 +1373,10 @@ class TestLockedHidAllowsAreRevokedAtUnlock:
         assert seen == []
         assert tray_app._engine._locked_allows == {}
 
-    def test_a_removed_device_is_not_reviewed_by_its_old_cycle(self, tray_app, fake_client,
-                                                               fake_screensaver) -> None:
+    def test_a_removed_device_is_not_quarantined_by_its_old_cycle(self, tray_app, fake_client,
+                                                                  fake_screensaver) -> None:
         device = self._insert_while_locked(fake_client, fake_screensaver)
-        seen = self._collect_reviews(tray_app)
+        seen = self._collect_quarantines(tray_app)
         cycle_id = self._unlock(fake_client, fake_screensaver)
 
         fake_client.device_presence_changed.emit(
@@ -1390,7 +1391,7 @@ class TestLockedHidAllowsAreRevokedAtUnlock:
         show = mocker.patch.object(tray_app._tray, "showMessage")
         device = self._insert_while_locked(fake_client, fake_screensaver)
         identity = dialog_identity(device)
-        seen = self._collect_reviews(tray_app)
+        seen = self._collect_quarantines(tray_app)
         fake_client._connected = False
 
         fake_screensaver._active = False
@@ -1406,49 +1407,115 @@ class TestLockedHidAllowsAreRevokedAtUnlock:
         assert (1, DeviceTarget.BLOCK, Persistence.UNCHANGED) in fake_client.apply_policy_calls
         cycle_id = fake_client.fetch_devices_calls[-1]
         fake_client.list_devices_correlated.emit(cycle_id, [Device.from_dbus(1, device.raw_rule)])
-        assert [d.number for d in seen] == [1]
+        assert [entry.number for entry in seen] == [1]
 
-    @pytest.mark.parametrize(("handler", "expected"), [
-        ("_on_allow_once", (1, DeviceTarget.ALLOW, Persistence.ONCE)),
-        ("_on_block_once", (1, DeviceTarget.BLOCK, Persistence.ONCE)),
-        ("_on_block_always", (1, DeviceTarget.BLOCK, Persistence.ALWAYS)),
+    @pytest.mark.parametrize(("act", "expected"), [
+        ("keep_once", (1, DeviceTarget.ALLOW, Persistence.UNCHANGED)),
+        ("keep_always", (1, DeviceTarget.ALLOW, Persistence.ALWAYS)),
     ])
-    def test_the_review_dialog_dispatches_the_owner_choice(self, tray_app, fake_client, fake_screensaver,
-                                                           handler: str, expected: tuple) -> None:
+    def test_the_warning_dispatches_the_owner_keep(self, tray_app, fake_client, fake_screensaver,
+                                                   act: str, expected: tuple) -> None:
         device = self._insert_while_locked(fake_client, fake_screensaver)
         cycle_id = self._unlock(fake_client, fake_screensaver)
         fake_client.list_devices_correlated.emit(cycle_id, [Device.from_dbus(1, device.raw_rule)])
-        dialog = tray_app._open_dialogs[1]
-        assert dialog.is_review is True
+        key = quarantine_key(device)
+        dialog = tray_app._quarantine_dialogs[key]
 
-        getattr(dialog, handler)()
+        getattr(dialog, act).emit()
 
         assert fake_client.apply_policy_calls[-1] == expected
-        assert tray_app._open_dialogs == {}
+        assert key not in tray_app._engine._quarantined
+        assert key not in tray_app._quarantine_dialogs
 
-    def test_closing_the_review_leaves_the_device_blocked(self, tray_app, fake_client, fake_screensaver) -> None:
+    def test_block_always_writes_a_permanent_rule(self, tray_app, fake_client, fake_screensaver) -> None:
         device = self._insert_while_locked(fake_client, fake_screensaver)
         cycle_id = self._unlock(fake_client, fake_screensaver)
         fake_client.list_devices_correlated.emit(cycle_id, [Device.from_dbus(1, device.raw_rule)])
-        dialog = tray_app._open_dialogs[1]
+        key = quarantine_key(device)
+        dialog = tray_app._quarantine_dialogs[key]
+
+        dialog.block_always.emit()
+
+        assert fake_client.persist_rule_calls == [(1, DeviceTarget.BLOCK, device.raw_rule)]
+        assert key not in tray_app._engine._quarantined
+
+    def test_escape_does_not_close_the_warning(self, tray_app, fake_client, fake_screensaver) -> None:
+        device = self._insert_while_locked(fake_client, fake_screensaver)
+        cycle_id = self._unlock(fake_client, fake_screensaver)
+        fake_client.list_devices_correlated.emit(cycle_id, [Device.from_dbus(1, device.raw_rule)])
+        key = quarantine_key(device)
+        dialog = tray_app._quarantine_dialogs[key]
         calls = len(fake_client.apply_policy_calls)
 
-        dialog._on_close()
+        dialog.reject()
 
+        assert key in tray_app._engine._quarantined
         assert len(fake_client.apply_policy_calls) == calls
-        assert tray_app._open_dialogs == {}
 
-    def test_the_review_closes_when_the_screen_locks_again(self, tray_app, fake_client,
-                                                           fake_screensaver) -> None:
+    def test_the_warning_is_hidden_while_locked_and_restored_after(self, tray_app, fake_client,
+                                                                   fake_screensaver) -> None:
         device = self._insert_while_locked(fake_client, fake_screensaver)
         cycle_id = self._unlock(fake_client, fake_screensaver)
         fake_client.list_devices_correlated.emit(cycle_id, [Device.from_dbus(1, device.raw_rule)])
-        assert 1 in tray_app._open_dialogs
+        dialog = tray_app._quarantine_dialogs[quarantine_key(device)]
+        assert dialog.isVisible()
 
         fake_screensaver._active = True
         fake_screensaver.active_changed.emit(True)
+        assert not dialog.isVisible(), "a warning must not sit over a lock screen"
 
-        assert tray_app._open_dialogs == {}, "a review must not sit over a lock screen"
+        fake_screensaver._active = False
+        fake_screensaver.active_changed.emit(False)
+        assert dialog.isVisible()
+
+    def test_remove_marks_the_warning_absent_and_blocks_keep(self, tray_app, fake_client,
+                                                             fake_screensaver) -> None:
+        device = self._insert_while_locked(fake_client, fake_screensaver)
+        cycle_id = self._unlock(fake_client, fake_screensaver)
+        fake_client.list_devices_correlated.emit(cycle_id, [Device.from_dbus(1, device.raw_rule)])
+        key = quarantine_key(device)
+        dialog = tray_app._quarantine_dialogs[key]
+
+        fake_client.device_presence_changed.emit(
+            1, int(PresenceEvent.REMOVE), int(DeviceTarget.BLOCK), device.raw_rule, {}
+        )
+
+        assert key in tray_app._engine._quarantined
+        assert not dialog._btn_keep_once.isEnabled()
+        assert dialog._btn_block_always.isEnabled()
+
+    def test_replug_while_unlocked_re_allows_and_closes_the_warning(self, tray_app, fake_client,
+                                                                    fake_screensaver) -> None:
+        device = self._insert_while_locked(fake_client, fake_screensaver)
+        cycle_id = self._unlock(fake_client, fake_screensaver)
+        fake_client.list_devices_correlated.emit(cycle_id, [Device.from_dbus(1, device.raw_rule)])
+        key = quarantine_key(device)
+        fake_client.device_presence_changed.emit(
+            1, int(PresenceEvent.REMOVE), int(DeviceTarget.BLOCK), device.raw_rule, {}
+        )
+        calls = len(fake_client.apply_policy_calls)
+        moved = device.raw_rule.replace('via-port "1-1"', 'via-port "1-2"')
+
+        fake_client.device_presence_changed.emit(
+            2, int(PresenceEvent.INSERT), int(DeviceTarget.BLOCK), moved, {}
+        )
+
+        assert fake_client.apply_policy_calls[calls] == (2, DeviceTarget.ALLOW, Persistence.UNCHANGED)
+        assert key not in tray_app._engine._quarantined
+        assert key not in tray_app._quarantine_dialogs
+
+    def test_replug_while_locked_is_not_confirmation(self, tray_app, fake_client, fake_screensaver) -> None:
+        device = self._insert_while_locked(fake_client, fake_screensaver)
+        cycle_id = self._unlock(fake_client, fake_screensaver)
+        fake_client.list_devices_correlated.emit(cycle_id, [Device.from_dbus(1, device.raw_rule)])
+        key = quarantine_key(device)
+
+        fake_screensaver._active = True
+        fake_client.device_presence_changed.emit(
+            2, int(PresenceEvent.INSERT), int(DeviceTarget.BLOCK), device.raw_rule, {}
+        )
+
+        assert key in tray_app._engine._quarantined
 
     def test_a_normal_prompt_is_not_closed_by_the_lock(self, tray_app, fake_client, fake_screensaver) -> None:
         fake_screensaver._active = False
@@ -2391,6 +2458,7 @@ class TestDecisionEngineStateOwnership:
     ENGINE_STATE = (
         "_pending_decisions", "_last_prompted_at", "_hid_pending_devices",
         "_hid_pending_info", "_locked_allows", "_pending_review_cycles",
+        "_quarantined",
         "_ruleset", "_live_devices", "_input_baseline",
         "_screensaver_pending_devices", "_pending_unlock_cycles",
         "_next_unlock_cycle_id", "_permanent_allow_hashes",
@@ -2406,6 +2474,7 @@ class TestDecisionEngineStateOwnership:
         assert engine._hid_pending_info == {}
         assert engine._locked_allows == {}
         assert engine._pending_review_cycles == {}
+        assert engine._quarantined == {}
         assert engine._ruleset is None
         assert engine._live_devices == {}
         assert engine._input_baseline is None
@@ -2417,7 +2486,8 @@ class TestDecisionEngineStateOwnership:
         assert engine._lock_state_confirmed is False
 
     def test_the_effect_signals_are_declared(self, tray_app) -> None:
-        for name in ("show_dialog", "review_locked_allow", "dialog_retarget", "notify", "schedule_lock"):
+        for name in ("show_dialog", "quarantine_opened", "quarantine_updated", "quarantine_closed",
+                     "dialog_retarget", "notify", "schedule_lock"):
             assert hasattr(tray_app._engine, name), f"the engine must expose {name}"
 
     def test_the_tray_exposes_no_state_shims(self) -> None:
