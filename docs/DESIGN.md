@@ -256,8 +256,9 @@ to the GUI only through signals — it never touches QtWidgets:
 | Signal            | Parameters                       | Emitted by                                      | Wired to (app side)          |
 |-------------------|----------------------------------|--------------------------------------------------|------------------------------|
 | `show_dialog`     | `Device`                         | a device needs a fresh prompt                    | `_show_device_dialog`        |
+| `review_locked_allow` | `Device`                     | a HID allow from the lock was revoked at unlock  | `_show_review_dialog`        |
 | `dialog_retarget` | `Device`                         | a returning instance supersedes an open dialog   | `_retarget_device_dialog`    |
-| `notify`          | `str, str, str, int` (title, body, semantic icon, timeout) | lock-availability and handback notices | `_on_engine_notify` (maps the icon to `QSystemTrayIcon.MessageIcon`) |
+| `notify`          | `str, str, str, int` (title, body, semantic icon, timeout) | lock-availability, handback and revoke-failure notices | `_on_engine_notify` (maps the icon to `QSystemTrayIcon.MessageIcon`) |
 | `schedule_lock`   | —                                | a HID device entered the pending set — start the deferred delay (never restarted) | `_schedule_hid_lock` (owns the single-shot `QTimer`) |
 
 The app-side handlers own presentation (tray notices, dialog lifecycle, the
@@ -266,10 +267,11 @@ The app-side handlers own presentation (tray notices, dialog lifecycle, the
 `USBGuardTrayApp`.  The app reaches the engine only through its public
 methods: the `on_*` slots wired to the client and the screensaver monitor,
 the decision entry points (`on_device_inserted`, `on_device_allowed`,
-`apply_pending_decision`, `apply_user_decision`, `cancel_pending_device`,
-`lock_for_pending_hid`, `retry_pending_unlock_cycles`,
-`on_hid_treatment_changed`) and three accessors (`has_pending_hid`,
-`last_prompted`, `mark_prompted`).  The underscore state is the engine's own.
+`on_device_removed`, `apply_pending_decision`, `apply_user_decision`,
+`cancel_pending_device`, `lock_for_pending_hid`,
+`retry_pending_unlock_cycles`, `on_hid_treatment_changed`) and three
+accessors (`has_pending_hid`, `last_prompted`, `mark_prompted`).  The
+underscore state is the engine's own.
 
 ## dasbus → dbus-fast API mapping
 

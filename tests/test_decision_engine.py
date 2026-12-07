@@ -15,7 +15,7 @@ from usbguard_gui.app import USBGuardTrayApp
 from usbguard_gui.decision import MAX_PENDING_DECISIONS, dialog_identity
 from usbguard_gui.device import Device, DeviceTarget, Persistence, PresenceEvent
 from usbguard_gui.device_dialog import DeviceActionDialog
-from usbguard_gui.ui_strings import HANDBACK_NOTICE_TITLE
+from usbguard_gui.ui_strings import HANDBACK_NOTICE_TITLE, HID_REVOKE_FAILED_NOTICE_TITLE
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -990,6 +990,230 @@ class TestUnlockSnapshotFreshness:
         assert tray_app._engine._pending_unlock_cycles == {}
 
 
+class TestLockedHidAllowsAreRevokedAtUnlock:
+    """A HID device allowed behind the lock is revoked before it is reviewed.
+
+    The password that ends the lock proves a person returned, not which device
+    typed it.  Every automatic allow path must therefore leave a record that
+    the unlock turns into a BLOCK, and only a device confirmed blocked may be
+    offered back to the owner as a one-click Keep.
+    """
+
+    def _insert_while_locked(self, fake_client, fake_screensaver, number: int = 1) -> Device:
+        device = _make_hid_device(number)
+        fake_screensaver._active = True
+        fake_client.device_presence_changed.emit(
+            number, int(PresenceEvent.INSERT), int(DeviceTarget.BLOCK), device.raw_rule, {}
+        )
+        return device
+
+    def _unlock(self, fake_client, fake_screensaver) -> int:
+        fake_screensaver._active = False
+        fake_screensaver.active_changed.emit(False)
+        assert fake_client.fetch_devices_calls, "unlock must fetch a snapshot to confirm the revoke"
+        return fake_client.fetch_devices_calls[-1]
+
+    @staticmethod
+    def _collect_reviews(tray_app) -> list[Device]:
+        seen: list[Device] = []
+        tray_app._engine.review_locked_allow.connect(seen.append)
+        return seen
+
+    def test_insert_while_locked_is_revoked_then_reviewed(self, tray_app, fake_client, fake_screensaver) -> None:
+        device = self._insert_while_locked(fake_client, fake_screensaver)
+        identity = dialog_identity(device)
+        assert identity in tray_app._engine._locked_allows
+        seen = self._collect_reviews(tray_app)
+
+        cycle_id = self._unlock(fake_client, fake_screensaver)
+
+        assert fake_client.apply_policy_calls == [
+            (1, DeviceTarget.ALLOW, Persistence.UNCHANGED),
+            (1, DeviceTarget.BLOCK, Persistence.UNCHANGED),
+        ], "the allow must be revoked at unlock, before any review"
+        fake_client.list_devices_correlated.emit(cycle_id, [Device.from_dbus(1, device.raw_rule)])
+        assert [d.number for d in seen] == [1]
+        assert identity not in tray_app._engine._locked_allows
+
+    def test_pending_hid_allowed_on_lock_is_revoked_at_unlock(self, tray_app, fake_client,
+                                                              fake_screensaver) -> None:
+        fake_screensaver._active = False
+        device = _make_hid_device(1)
+        fake_client.device_presence_changed.emit(
+            1, int(PresenceEvent.INSERT), int(DeviceTarget.BLOCK), device.raw_rule, {}
+        )
+        assert tray_app._engine._hid_pending_devices == {1}
+        tray_app._hid_lock_timer.stop()
+
+        fake_screensaver._active = True
+        fake_screensaver.active_changed.emit(True)
+        assert dialog_identity(device) in tray_app._engine._locked_allows
+
+        seen = self._collect_reviews(tray_app)
+        cycle_id = self._unlock(fake_client, fake_screensaver)
+
+        assert (1, DeviceTarget.BLOCK, Persistence.UNCHANGED) in fake_client.apply_policy_calls
+        fake_client.list_devices_correlated.emit(cycle_id, [Device.from_dbus(1, device.raw_rule)])
+        assert [d.number for d in seen] == [1]
+
+    def test_safety_net_allow_is_revoked_at_unlock(self, tray_app, fake_client, fake_screensaver) -> None:
+        device = _make_hid_device(1)
+        tray_app._engine._hid_pending_devices = {1}
+        fake_screensaver._active = True
+        fake_client.list_devices_result.emit([device])
+        assert dialog_identity(device) in tray_app._engine._locked_allows
+
+        seen = self._collect_reviews(tray_app)
+        cycle_id = self._unlock(fake_client, fake_screensaver)
+
+        assert (1, DeviceTarget.BLOCK, Persistence.UNCHANGED) in fake_client.apply_policy_calls
+        fake_client.list_devices_correlated.emit(cycle_id, [device])
+        assert [d.number for d in seen] == [1]
+
+    def test_a_permanent_allow_is_not_revoked(self, tray_app, fake_client, fake_screensaver) -> None:
+        tray_app._engine._permanent_allow_hashes.add("abc123")
+        self._insert_while_locked(fake_client, fake_screensaver)
+        assert tray_app._engine._locked_allows == {}
+
+        fake_screensaver._active = False
+        fake_screensaver.active_changed.emit(False)
+
+        assert fake_client.fetch_devices_calls == []
+        assert all(call[1] is not DeviceTarget.BLOCK for call in fake_client.apply_policy_calls)
+
+    def test_removed_device_is_forgotten_without_a_revoke(self, tray_app, fake_client, fake_screensaver) -> None:
+        device = self._insert_while_locked(fake_client, fake_screensaver)
+        fake_client.device_presence_changed.emit(
+            1, int(PresenceEvent.REMOVE), int(DeviceTarget.BLOCK), device.raw_rule, {}
+        )
+        assert tray_app._engine._locked_allows == {}
+
+        fake_screensaver._active = False
+        fake_screensaver.active_changed.emit(False)
+
+        assert fake_client.fetch_devices_calls == []
+        assert all(call[1] is not DeviceTarget.BLOCK for call in fake_client.apply_policy_calls)
+
+    def test_a_still_allowed_device_is_retried_and_not_offered(self, tray_app, fake_client, fake_screensaver,
+                                                               mocker) -> None:
+        show = mocker.patch.object(tray_app._tray, "showMessage")
+        device = self._insert_while_locked(fake_client, fake_screensaver)
+        seen = self._collect_reviews(tray_app)
+        cycle_id = self._unlock(fake_client, fake_screensaver)
+        allowed = Device.from_dbus(1, device.raw_rule.replace("block ", "allow ", 1))
+
+        fake_client.list_devices_correlated.emit(cycle_id, [allowed])
+
+        assert seen == [], "a device that is still live must never be offered as Keep/Block"
+        assert dialog_identity(device) in tray_app._engine._locked_allows
+        blocks = [c for c in fake_client.apply_policy_calls if c[1] is DeviceTarget.BLOCK]
+        assert len(blocks) == 2, "the block is retried on the current id"
+        assert any(c.args[0] == HID_REVOKE_FAILED_NOTICE_TITLE for c in show.call_args_list)
+
+    def test_a_different_device_on_the_same_id_is_not_reviewed(self, tray_app, fake_client,
+                                                               fake_screensaver) -> None:
+        device = self._insert_while_locked(fake_client, fake_screensaver)
+        seen = self._collect_reviews(tray_app)
+        cycle_id = self._unlock(fake_client, fake_screensaver)
+        impostor = Device.from_dbus(1, device.raw_rule.replace('hash "abc123"', 'hash "impostor"'))
+
+        fake_client.list_devices_correlated.emit(cycle_id, [impostor])
+
+        assert seen == []
+        assert tray_app._engine._locked_allows == {}
+
+    def test_a_removed_device_is_not_reviewed_by_its_old_cycle(self, tray_app, fake_client,
+                                                               fake_screensaver) -> None:
+        device = self._insert_while_locked(fake_client, fake_screensaver)
+        seen = self._collect_reviews(tray_app)
+        cycle_id = self._unlock(fake_client, fake_screensaver)
+
+        fake_client.device_presence_changed.emit(
+            1, int(PresenceEvent.REMOVE), int(DeviceTarget.BLOCK), device.raw_rule, {}
+        )
+        fake_client.list_devices_correlated.emit(cycle_id, [Device.from_dbus(1, device.raw_rule)])
+
+        assert seen == [], "a record that was dropped must not be resurrected by a late snapshot"
+
+    def test_a_disconnected_daemon_keeps_the_record_for_a_reconnect_retry(self, tray_app, fake_client,
+                                                                          fake_screensaver, mocker) -> None:
+        show = mocker.patch.object(tray_app._tray, "showMessage")
+        device = self._insert_while_locked(fake_client, fake_screensaver)
+        identity = dialog_identity(device)
+        seen = self._collect_reviews(tray_app)
+        fake_client._connected = False
+
+        fake_screensaver._active = False
+        fake_screensaver.active_changed.emit(False)
+
+        assert identity in tray_app._engine._locked_allows
+        assert all(call[1] is not DeviceTarget.BLOCK for call in fake_client.apply_policy_calls)
+        assert any(c.args[0] == HID_REVOKE_FAILED_NOTICE_TITLE for c in show.call_args_list)
+
+        fake_client._connected = True
+        fake_client.connection_changed.emit(True)
+
+        assert (1, DeviceTarget.BLOCK, Persistence.UNCHANGED) in fake_client.apply_policy_calls
+        cycle_id = fake_client.fetch_devices_calls[-1]
+        fake_client.list_devices_correlated.emit(cycle_id, [Device.from_dbus(1, device.raw_rule)])
+        assert [d.number for d in seen] == [1]
+
+    @pytest.mark.parametrize(("handler", "expected"), [
+        ("_on_allow_once", (1, DeviceTarget.ALLOW, Persistence.ONCE)),
+        ("_on_block_once", (1, DeviceTarget.BLOCK, Persistence.ONCE)),
+        ("_on_block_always", (1, DeviceTarget.BLOCK, Persistence.ALWAYS)),
+    ])
+    def test_the_review_dialog_dispatches_the_owner_choice(self, tray_app, fake_client, fake_screensaver,
+                                                           handler: str, expected: tuple) -> None:
+        device = self._insert_while_locked(fake_client, fake_screensaver)
+        cycle_id = self._unlock(fake_client, fake_screensaver)
+        fake_client.list_devices_correlated.emit(cycle_id, [Device.from_dbus(1, device.raw_rule)])
+        dialog = tray_app._open_dialogs[1]
+        assert dialog.is_review is True
+
+        getattr(dialog, handler)()
+
+        assert fake_client.apply_policy_calls[-1] == expected
+        assert tray_app._open_dialogs == {}
+
+    def test_closing_the_review_leaves_the_device_blocked(self, tray_app, fake_client, fake_screensaver) -> None:
+        device = self._insert_while_locked(fake_client, fake_screensaver)
+        cycle_id = self._unlock(fake_client, fake_screensaver)
+        fake_client.list_devices_correlated.emit(cycle_id, [Device.from_dbus(1, device.raw_rule)])
+        dialog = tray_app._open_dialogs[1]
+        calls = len(fake_client.apply_policy_calls)
+
+        dialog._on_close()
+
+        assert len(fake_client.apply_policy_calls) == calls
+        assert tray_app._open_dialogs == {}
+
+    def test_the_review_closes_when_the_screen_locks_again(self, tray_app, fake_client,
+                                                           fake_screensaver) -> None:
+        device = self._insert_while_locked(fake_client, fake_screensaver)
+        cycle_id = self._unlock(fake_client, fake_screensaver)
+        fake_client.list_devices_correlated.emit(cycle_id, [Device.from_dbus(1, device.raw_rule)])
+        assert 1 in tray_app._open_dialogs
+
+        fake_screensaver._active = True
+        fake_screensaver.active_changed.emit(True)
+
+        assert tray_app._open_dialogs == {}, "a review must not sit over a lock screen"
+
+    def test_a_normal_prompt_is_not_closed_by_the_lock(self, tray_app, fake_client, fake_screensaver) -> None:
+        fake_screensaver._active = False
+        fake_client.device_presence_changed.emit(
+            10, int(PresenceEvent.INSERT), int(DeviceTarget.BLOCK), IR_RULE, {}
+        )
+        assert 10 in tray_app._open_dialogs
+
+        fake_screensaver._active = True
+        fake_screensaver.active_changed.emit(True)
+
+        assert 10 in tray_app._open_dialogs
+        tray_app._open_dialogs[10].close()
+
+
 class TestAutomaticAllowsNeverClearPersistence:
     """Slice 5 -- the three non-user allow paths must never delete a standing rule.
 
@@ -1916,6 +2140,7 @@ class TestDecisionEngineStateOwnership:
 
     ENGINE_STATE = (
         "_pending_decisions", "_last_prompted_at", "_hid_pending_devices",
+        "_hid_pending_identities", "_locked_allows", "_pending_review_cycles",
         "_screensaver_pending_devices", "_pending_unlock_cycles",
         "_next_unlock_cycle_id", "_permanent_allow_hashes",
         "_lock_available", "_lock_state_confirmed",
@@ -1927,6 +2152,9 @@ class TestDecisionEngineStateOwnership:
         assert engine._pending_decisions == {}
         assert engine._last_prompted_at == {}
         assert engine._hid_pending_devices == set()
+        assert engine._hid_pending_identities == {}
+        assert engine._locked_allows == {}
+        assert engine._pending_review_cycles == {}
         assert engine._screensaver_pending_devices == set()
         assert engine._pending_unlock_cycles == {}
         assert engine._next_unlock_cycle_id == 0
@@ -1935,7 +2163,7 @@ class TestDecisionEngineStateOwnership:
         assert engine._lock_state_confirmed is False
 
     def test_the_effect_signals_are_declared(self, tray_app) -> None:
-        for name in ("show_dialog", "dialog_retarget", "notify", "schedule_lock"):
+        for name in ("show_dialog", "review_locked_allow", "dialog_retarget", "notify", "schedule_lock"):
             assert hasattr(tray_app._engine, name), f"the engine must expose {name}"
 
     def test_the_tray_exposes_no_state_shims(self) -> None:

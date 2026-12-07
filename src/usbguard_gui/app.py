@@ -167,8 +167,10 @@ class USBGuardTrayApp:
         self._client.connection_changed.connect(self._on_connection_changed)
         self._screensaver.active_changed.connect(self._engine.on_screensaver_unlocked)
         self._screensaver.active_changed.connect(self._engine.on_screensaver_locked)
+        self._screensaver.active_changed.connect(self._on_screen_active_changed)
         self._screensaver.connection_changed.connect(self._engine.on_lock_availability_changed)
         self._engine.show_dialog.connect(self._show_device_dialog)
+        self._engine.review_locked_allow.connect(self._show_review_dialog)
         self._engine.notify.connect(self._on_engine_notify)
         self._engine.dialog_retarget.connect(self._retarget_device_dialog)
         self._engine.schedule_lock.connect(self._schedule_hid_lock)
@@ -328,6 +330,7 @@ class USBGuardTrayApp:
                 # Drop the device from any pending set — it is gone, so it must
                 # neither be auto-allowed on lock nor prompted for on unlock.
                 self._cancel_pending_device(device_id)
+                self._engine.on_device_removed(device_id)
                 return
 
             # Only react to new insertions — PRESENT fires for devices already
@@ -454,8 +457,39 @@ class USBGuardTrayApp:
             5000,
         )
 
+        self._open_device_dialog(device, review=False)
+
+    def _show_review_dialog(self, device: Device) -> None:
+        """Ask the owner about a HID device revoked after unlock.
+
+        The engine emits this only after the device is confirmed blocked, so
+        the prompt cannot be answered by the device it is about.  A dialog
+        already open for the same identity is retargeted instead of stacked.
+        """
+        if self._retarget_device_dialog(device):
+            return
+        log.info("Reviewing revoked HID device %d (identity %s)", device.number, dialog_identity(device))
+        self._open_device_dialog(device, review=True)
+
+    def _on_screen_active_changed(self, active: bool) -> None:
+        """Close review prompts when the screen locks again.
+
+        A review belongs to the unlocked session.  Left open over a lock
+        screen it would offer Keep on a device with nobody authenticated in
+        front of it.
+        """
+        if not active:
+            return
+        for dialog in list(self._open_dialogs.values()):
+            if dialog.is_review:
+                log.info("Screen locked again -- closing review for device %d", dialog.device.number)
+                dialog.close()
+
+    def _open_device_dialog(self, device: Device, *, review: bool) -> None:
+        """Create, register and show one action dialog; shared by prompt and review."""
+        identity = dialog_identity(device)
         dialog = DeviceActionDialog(device, client=self._client, screensaver=self._screensaver,
-                                    settings=self._settings)
+                                    settings=self._settings, review=review)
         self._open_dialogs[device.number] = dialog
         self._open_dialog_identities[identity] = device.number
 
