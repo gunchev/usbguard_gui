@@ -15,6 +15,16 @@ from fakes import _FakeClient, _FakeScreensaver, _FakeSettings
 from usbguard_gui.device import Device, DeviceTarget, Persistence, PresenceEvent
 
 
+@pytest.fixture(autouse=True)
+def _empty_host_input_inventory(monkeypatch):
+    """Keep HID quarantine decisions independent of the test machine's inputs.
+
+    Tests that care about the inventory patch this themselves; the default is
+    an empty machine so a developer's keyboard cannot change a verdict.
+    """
+    monkeypatch.setattr("usbguard_gui.decision.read_input_inventory", lambda: [])
+
+
 @pytest.fixture()
 def fake_client(qapp) -> _FakeClient:
     return _FakeClient()
