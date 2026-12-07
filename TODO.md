@@ -31,13 +31,13 @@
       users pick. Note the tray context menu may have to stay button-only (no room for a checkbox).
 - [ ] **Configurable rule identity** — let the user choose which predicates a permanent rule
       carries: `hash`, `parent_hash`, `via_port`, `with_interface`, `with_connect_type`
-      (`_RULE_IDENTITY_ATTRS` is a fixed tuple today). This is a **specificity ↔ portability** knob:
+      (`RULE_IDENTITY_ATTRS` is a fixed tuple today). This is a **specificity ↔ portability** knob:
       dropping `via_port` lets a rule follow a device across dock/KVM topology; dropping `serial`
       widens it to a whole model line.
-      **Caveat: those same attrs are the dedup key.** Widening a rule widens what `_rule_identity()`
+      **Caveat: those same attrs are the dedup key.** Widening a rule widens what `rule_identity()`
       treats as "the one permanent rule for this device", so a broad rule can silently own several
       devices' decisions. Enforce a minimum — a rule naming no device returns `None` from
-      `_rule_identity()` and is unmanageable by design, which is exactly what protects hand-written
+      `rule_identity()` and is unmanageable by design, which is exactly what protects hand-written
       `all-of { ... }` policy from tray clicks.
 - [ ] **Root-hub (`1d6b`) collapse — detect the stale PCI-addressed rules and offer to fix.**
       The kernel's own root hubs carry the Linux Foundation VID `1d6b`, and a permanent rule
@@ -79,7 +79,7 @@
       lock-first contract — but it must not be able to shadow a HID rule placed above it, which is
       the ordering check the insert needs anyway (`Policy::appendRule` rejects `parent_id = 0`, so
       landing a rule at position #1 is its own special case).
-- [ ] Broader DE testing: GNOME (with systray extension), LXQT, LXDE, XFCE, others.
+- [ ] Broader DE testing beyond the 1.0 targets: GNOME (with systray extension), LXDE, others.
 - [ ] Warn when an action would leave no local input device. **Warn, never forbid** — the app
       cannot see BMC/IPMI/serial console/SSH, so any hard prohibition is wrong for a real share
       of deployments (a network-only server with all local input permanently denied is a
@@ -102,7 +102,7 @@
       Fix: keep the ruleset and ask `rule_matches_device()` in rule order, treating an
       undecidable rule as "not known".
 - [ ] Polkit policy subpackages: `usbguard_gui-policy-open` (recommended default, all local console sessions) +
-      `usbguard_gui-policy-strict` (wheel-only), mutual Conflicts, README trade-off section, both rules kept in `rpm/`
+      `usbguard_gui-policy-strict` (wheel-only), mutual Conflicts, docs/INSTALL.md trade-off section, both rules kept in `rpm/`
       for non-RPM installs. No-policy mode = admin password per action (fail-closed, documented).
 - [ ] Catch-all policy detection: bare `allow`/`reject` rule in the ruleset → persistent tray-tooltip warning +
       one notification per session + "dead" tray icon variant (second SVG in RPM/theme + dev-mode fallback).
@@ -117,7 +117,7 @@
       `QThread`, and `ScreensaverMonitor` is a `QObject` — so the threading model has to be
       abstracted (asyncio + a plain callback/signal seam) before a non-Qt host can drive it. Keep the
       tray GUI as the shipped product; the TUI is a second consumer, not a rewrite.
-      **Constraints:** the HID lock-first flow (`README.md` → *How It Works → HID Devices*) must be
+      **Constraints:** the HID lock-first flow (`docs/USAGE.md` → *HID Devices*) must be
       identical in both hosts — same `gate.py` calls, same ordering — and the shared test suite has to
       run against both, or the "proof" only proves the copy. Terminal-only hosts also lose the
       polkit-agent path and any notification surface, so scope it to the device list + action dialog.
