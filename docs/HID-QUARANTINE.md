@@ -1,6 +1,6 @@
 # HID Unlock Quarantine — Design and Threat Model
 
-**Status:** approved design, implementation pending (`TODO.md` → 1.0).
+**Status:** implemented 2026-12-08 on `hid-quarantine` (slices 1-5); kept as the design record.
 **Origin:** `docs/REVIEW-2026-11-15.md` finding 2 (High, 1.0 release blocker).
 **User-facing contract:** `README.md` → *How It Works → HID Devices* (plain language, same
 behaviour). This document is the full design: assumptions, use cases, corner cases, the threat
