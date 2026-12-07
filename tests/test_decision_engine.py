@@ -15,6 +15,7 @@ from usbguard_gui.app import USBGuardTrayApp
 from usbguard_gui.decision import MAX_PENDING_DECISIONS, dialog_identity
 from usbguard_gui.device import Device, DeviceTarget, Persistence, PresenceEvent
 from usbguard_gui.device_dialog import DeviceActionDialog
+from usbguard_gui.input_inventory import InputNode
 from usbguard_gui.ui_strings import HANDBACK_NOTICE_TITLE, HID_REVOKE_FAILED_NOTICE_TITLE
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -661,6 +662,48 @@ class TestRuleMatchSuppression:
         self._ruleset(tray_app, [])
 
         assert tray_app._engine._ruleset == []
+
+
+class TestLiveDeviceMapAndInputBaseline:
+    """Slice 3: the engine tracks present devices and snapshots inputs at lock."""
+
+    def test_insert_update_remove_keep_the_map_current(self, tray_app, fake_client, fake_screensaver) -> None:
+        fake_screensaver._active = False
+        device = _make_hid_device(1)
+        fake_client.device_presence_changed.emit(
+            1, int(PresenceEvent.INSERT), int(DeviceTarget.BLOCK), device.raw_rule, {}
+        )
+        assert tray_app._engine._live_devices[1].raw_rule == device.raw_rule
+        tray_app._hid_lock_timer.stop()
+
+        updated = device.raw_rule.replace('name "Test Keyboard"', 'name "Renamed Keyboard"')
+        fake_client.device_presence_changed.emit(
+            1, int(PresenceEvent.UPDATE), int(DeviceTarget.BLOCK), updated, {}
+        )
+        assert tray_app._engine._live_devices[1].name == "Renamed Keyboard"
+
+        fake_client.device_presence_changed.emit(
+            1, int(PresenceEvent.REMOVE), int(DeviceTarget.BLOCK), updated, {}
+        )
+        assert tray_app._engine._live_devices == {}
+
+    def test_lock_snapshots_the_input_baseline_before_any_allow(self, tray_app, fake_screensaver, mocker) -> None:
+        baseline = [InputNode("input0", "AT keyboard", 0x11, None, True, False, False)]
+        read = mocker.patch("usbguard_gui.decision.read_input_inventory", return_value=baseline)
+
+        fake_screensaver._active = True
+        fake_screensaver.active_changed.emit(True)
+
+        read.assert_called_once_with()
+        assert tray_app._engine._input_baseline == baseline
+
+    def test_a_failed_baseline_enumeration_is_kept_as_none(self, tray_app, fake_screensaver, mocker) -> None:
+        mocker.patch("usbguard_gui.decision.read_input_inventory", return_value=None)
+
+        fake_screensaver._active = True
+        fake_screensaver.active_changed.emit(True)
+
+        assert tray_app._engine._input_baseline is None
 
 
 class TestLockAvailability:
@@ -2208,6 +2251,7 @@ class TestDecisionEngineStateOwnership:
     ENGINE_STATE = (
         "_pending_decisions", "_last_prompted_at", "_hid_pending_devices",
         "_hid_pending_identities", "_locked_allows", "_pending_review_cycles",
+        "_ruleset", "_live_devices", "_input_baseline",
         "_screensaver_pending_devices", "_pending_unlock_cycles",
         "_next_unlock_cycle_id", "_permanent_allow_hashes",
         "_lock_available", "_lock_state_confirmed",
@@ -2222,6 +2266,9 @@ class TestDecisionEngineStateOwnership:
         assert engine._hid_pending_identities == {}
         assert engine._locked_allows == {}
         assert engine._pending_review_cycles == {}
+        assert engine._ruleset is None
+        assert engine._live_devices == {}
+        assert engine._input_baseline is None
         assert engine._screensaver_pending_devices == set()
         assert engine._pending_unlock_cycles == {}
         assert engine._next_unlock_cycle_id == 0

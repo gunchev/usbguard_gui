@@ -326,12 +326,18 @@ class USBGuardTrayApp:
                 # Drop the device from any pending set — it is gone, so it must
                 # neither be auto-allowed on lock nor prompted for on unlock.
                 self._cancel_pending_device(device_id)
-                self._engine.on_device_removed(device_id)
+                self._engine.on_device_removed(Device.from_dbus(device_id, device_rule))
+                return
+
+            if event == PresenceEvent.UPDATE:
+                # Keep the engine's live-device map current; an UPDATE is not
+                # an insertion and must not spawn a dialog or a lock flow.
+                self._engine.on_device_updated(Device.from_dbus(device_id, device_rule))
                 return
 
             # Only react to new insertions — PRESENT fires for devices already
-            # connected at daemon start, UPDATE fires on policy changes; neither
-            # should spawn a dialog.
+            # connected at daemon start; neither it nor UPDATE should spawn a
+            # dialog.
             if event != PresenceEvent.INSERT:
                 log.debug("DevicePresenceChanged: id=%d skipped (not INSERT)", device_id)
                 return

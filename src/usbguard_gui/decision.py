@@ -10,6 +10,7 @@ from PyQt6.QtCore import QObject, pyqtSignal
 from usbguard_gui.dbus_client import USBGuardClient
 from usbguard_gui.device import Device, DeviceTarget, Persistence, enum_name, parse_device_rule, rule_matches_device
 from usbguard_gui.gate import lock_gate_open
+from usbguard_gui.input_inventory import InputNode, read_input_inventory
 from usbguard_gui.screensaver import ScreensaverMonitor
 from usbguard_gui.settings import SettingsProtocol
 from usbguard_gui.ui_strings import HANDBACK_NOTICE_TITLE, HID_ATTACHED_NOTICE_TITLE, HID_REVOKE_FAILED_NOTICE_TITLE, \
@@ -124,6 +125,12 @@ class DecisionEngine(QObject):
         # successful read.  It is security state: a permanent deny rule above
         # a device suppresses the automatic HID flow.
         self._ruleset: list[tuple[int, str]] | None = None
+        # Currently present USB devices, kept from INSERT/UPDATE/REMOVE.  The
+        # quarantine needs the current incarnation (port, rule) after a replug.
+        self._live_devices: dict[int, Device] = {}
+        # Kernel input inventory captured at the top of the lock, before any
+        # behind-the-lock allow.  None means the lock-time enumeration failed.
+        self._input_baseline: list[InputNode] | None = None
         # Whether screen locking is available (ScreenSaver service reachable).
         # While False the automatic HID flows do not run: no allow behind the
         # lock, no deferred lock.  Manual allows are never lock-gated.
@@ -292,17 +299,22 @@ class DecisionEngine(QObject):
             if not pending_ids and cycle_id not in self._pending_review_cycles:
                 del self._pending_unlock_cycles[cycle_id]
 
-    def on_device_removed(self, device_id: int) -> None:
+    def on_device_removed(self, device: Device) -> None:
         """Forget per-incarnation records for a device that left the bus.
 
         A temporary allow dies with the device, so a locked-allow record must
         not outlive it and later revoke a different device that reuses the
         daemon id.
         """
-        self._hid_pending_identities.pop(device_id, None)
+        self._live_devices.pop(device.number, None)
+        self._hid_pending_identities.pop(device.number, None)
         for identity, record in list(self._locked_allows.items()):
-            if record.number == device_id:
+            if record.number == device.number:
                 del self._locked_allows[identity]
+
+    def on_device_updated(self, device: Device) -> None:
+        """Track the current rule for a present device (USBGuard UPDATE)."""
+        self._live_devices[device.number] = device
 
     def lock_for_pending_hid(self) -> None:
         """Lock the screen for a deferred HID insert, unless every triggering
@@ -424,9 +436,14 @@ class DecisionEngine(QObject):
             self._client.fetch_devices(cycle_id)
 
     def on_screensaver_locked(self, active: bool) -> None:
-        """Screen locked: auto-allow pending HID devices so the newly-attached
-        keyboard can be used to unlock."""
-        if not active or not self._hid_pending_devices:
+        """Screen locked: snapshot the input baseline, then auto-allow pending
+        HID devices so the newly-attached keyboard can be used to unlock."""
+        if not active:
+            return
+        # Before any behind-the-lock allow: the union of this baseline and the
+        # live inventory is what arming and the unlock exemption trust.
+        self._input_baseline = read_input_inventory()
+        if not self._hid_pending_devices:
             return
 
         pending_ids = list(self._hid_pending_devices)
@@ -652,6 +669,7 @@ class DecisionEngine(QObject):
         """
         # Synchronize retained dialogs even when this insertion will not
         # prompt (already allowed, HID lock flow, or screensaver deferral).
+        self._live_devices[device.number] = device
         self.dialog_retarget.emit(device)
 
         # Before anything else: a decision the user already made about this
