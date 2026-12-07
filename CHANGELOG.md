@@ -1,3 +1,18 @@
+## 0.12.1 — 2026-12-07
+
+### Changes since v0.12.0
+
+- a9bc2f4 docs: dedupe and refresh TODO references
+- 4e7256e docs: slim the README and move the detail into docs/
+- eae0c7f fix: revoke HID auto-allows at unlock before review
+- d37e4e0 docs: review the HID unlock hand-off
+- 53e3e34 fix: reject stray quotes when tokenising device rules
+- 1374222 docs: fold the core-refactor plan into DONE and TODO
+- ff86393 chore: migrate the repo context graph from graft to trail
+- 1257af7 docs: extend the review to master at v0.12.0
+- 6b3c14e fix: read device rules by token so a name cannot forge the interface list
+- 7de7999 docs: replace the old audits and reviews with the 2026-11-15 review
+
 ## 0.12.0 — 2026-11-10
 
 ### Changes since v0.11.0
