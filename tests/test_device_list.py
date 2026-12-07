@@ -129,6 +129,20 @@ class TestRefreshFlow:
         assert window._refresh_pending is False, "the failed cycle ends"
         assert client.list_rules_calls == rules_calls, "a failed device list never reaches the rules query"
 
+    def test_a_failed_rules_read_keeps_the_previous_table(self, window, client):
+        """`None` from list_rules must not repaint every device as Temporary."""
+        window._request_refresh()
+        client.list_devices_result.emit([_make_device(1)])
+        client.list_rules_result.emit([])
+        assert window._model.rowCount() == 1
+
+        window._request_refresh()
+        client.list_devices_result.emit([_make_device(2)])
+        client.list_rules_result.emit(None)
+
+        assert window._model.rowCount() == 1, "the previous table survives the failed rules read"
+        assert window._refresh_pending is False
+
     def test_timer_triggered_refresh_updates_model(self, window, client):
         """Refresh triggered by _schedule_refresh() (timer path) must update model.
 

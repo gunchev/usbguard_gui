@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from PyQt6.QtCore import QObject, pyqtSignal
 
 from usbguard_gui.dbus_client import USBGuardClient
-from usbguard_gui.device import Device, DeviceTarget, Persistence, enum_name, parse_device_rule
+from usbguard_gui.device import Device, DeviceTarget, Persistence, enum_name, parse_device_rule, rule_matches_device
 from usbguard_gui.gate import lock_gate_open
 from usbguard_gui.screensaver import ScreensaverMonitor
 from usbguard_gui.settings import SettingsProtocol
@@ -120,6 +120,10 @@ class DecisionEngine(QObject):
         self._pending_review_cycles: dict[int, dict[str, int]] = {}
         self._next_unlock_cycle_id: int = 0
         self._permanent_allow_hashes: set[str] = set()
+        # The last-known ruleset in daemon order, or None before the first
+        # successful read.  It is security state: a permanent deny rule above
+        # a device suppresses the automatic HID flow.
+        self._ruleset: list[tuple[int, str]] | None = None
         # Whether screen locking is available (ScreenSaver service reachable).
         # While False the automatic HID flows do not run: no allow behind the
         # lock, no deferred lock.  Manual allows are never lock-gated.
@@ -228,8 +232,17 @@ class DecisionEngine(QObject):
         if review:
             self._resolve_locked_allow_review(review, devices)
 
-    def on_list_rules_result(self, rules: list[tuple[int, str]]) -> None:
-        """Rebuild the permanent-allow cache from a fresh ruleset snapshot."""
+    def on_list_rules_result(self, rules: list[tuple[int, str]] | None) -> None:
+        """Rebuild the permanent-allow cache from a fresh ruleset snapshot.
+
+        None means the read failed (daemon away or a D-Bus error): keep the
+        last-known ruleset instead of treating the failure as "no rules".
+        An empty list is a real answer and clears it.
+        """
+        if rules is None:
+            log.warning("Rules read failed -- keeping the last-known ruleset")
+            return
+        self._ruleset = list(rules)
         self._permanent_allow_hashes.clear()
         for _, rule_str in rules:
             parsed = parse_device_rule(rule_str)
@@ -490,6 +503,28 @@ class DecisionEngine(QObject):
                 and not self._screensaver.inhibited
                 and lock_gate_open(self._lock_available))
 
+    def _hid_flow_suppressed_by_rule(self, device: Device) -> bool:
+        """Would a permanent deny rule above this device forbid the HID flow?
+
+        Rules are first-match-wins, so only the first matching rule matters.
+        An unreadable rule is not treated as a deny: the anti-lockout flow is
+        the reason, and the unlock quarantine still revokes whatever it lets
+        through.
+        """
+        if self._ruleset is None:
+            return False
+        for _, rule_str in self._ruleset:
+            verdict = rule_matches_device(rule_str, device)
+            if verdict is None:
+                log.debug("Rule %r cannot be matched against device %d -- not suppressing on it",
+                          rule_str, device.number)
+                continue
+            if not verdict:
+                continue
+            verb = rule_str.strip().split(None, 1)[0] if rule_str.strip() else ""
+            return verb in {"block", "reject"}
+        return False
+
     def apply_pending_decision(self, device: Device) -> bool:
         """Replay a held decision; return True if it consumes this insertion.
 
@@ -661,6 +696,13 @@ class DecisionEngine(QObject):
         # A held HID Allow must obey the contract even when that flow cannot
         # run; apply_pending_decision then requires a fresh choice instead.
         hid_special_treatment = self._hid_lock_flow_applies(device)
+        rule_suppressed = self._hid_flow_suppressed_by_rule(device)
+        if rule_suppressed:
+            log.info(
+                "HID device %d matches a permanent deny rule above it -- prompting instead of the automatic flow",
+                device.number,
+            )
+            hid_special_treatment = False
         if hid_special_treatment:
             if self._screensaver.active:
                 log.info(
@@ -691,7 +733,7 @@ class DecisionEngine(QObject):
             # app-side; its schedule_lock slot owns the isActive guard.
             self.schedule_lock.emit()
             return
-        elif has_hid and hid_treatment_enabled:
+        elif has_hid and hid_treatment_enabled and not rule_suppressed:
             # lock_inhibited or not lock_available — fall through to the
             # normal prompt path
             reason = "screen locking is inhibited" if lock_inhibited else "screen locking is unavailable"

@@ -28,7 +28,7 @@ def mock_thread():
             device_policy_changed = pyqtSignal(int, int, int, str, int, dict)
             list_devices_result = pyqtSignal(object)
             list_devices_correlated = pyqtSignal(int, object)
-            list_rules_result = pyqtSignal(list)
+            list_rules_result = pyqtSignal(object)
             remove_rule_result = pyqtSignal(bool)
             permanent_write_failed = pyqtSignal(int, str, str)
             permanent_clear_failed = pyqtSignal(int, str, str, bool)
@@ -362,7 +362,7 @@ class TestConnectRecyclesPreviousThread:
             device_policy_changed = pyqtSignal(int, int, int, str, int, dict)
             list_devices_result = pyqtSignal(object)
             list_devices_correlated = pyqtSignal(int, object)
-            list_rules_result = pyqtSignal(list)
+            list_rules_result = pyqtSignal(object)
             remove_rule_result = pyqtSignal(bool)
             permanent_write_failed = pyqtSignal(int, str, str)
             permanent_clear_failed = pyqtSignal(int, str, str, bool)
@@ -710,12 +710,12 @@ class TestDBusThreadFastFail:
 
     def test_list_rules_fast_fails_when_disconnected(self):
         thread = self._build_thread(connected=False)
-        emitted: list[list] = []
+        emitted: list[list | None] = []
         thread.list_rules_result.connect(lambda v: emitted.append(v))
 
         thread.list_rules()
 
-        assert emitted == [[]]
+        assert emitted == [None]
         thread._loop.call_soon_threadsafe.assert_not_called()
 
     def test_list_rules_schedules_when_connected(self):

@@ -596,6 +596,73 @@ class TestHIDPermanentlyAllowed:
 # ---------------------------------------------------------------------------
 
 
+class TestRuleMatchSuppression:
+    """A permanent deny rule above a HID device kills the automatic flow.
+
+    Rules are first-match-wins, so a matching block must not be overridden by
+    the anti-lockout allow.  The device still prompts (or is deferred at
+    unlock) -- it is never silently allowed.
+    """
+
+    def _ruleset(self, tray_app, rules: list[tuple[int, str]]) -> None:
+        tray_app._engine.on_list_rules_result(rules)
+
+    def _insert(self, fake_client, rule: str) -> None:
+        fake_client.device_presence_changed.emit(1, int(PresenceEvent.INSERT), int(DeviceTarget.BLOCK), rule, {})
+
+    def test_a_matching_block_rule_suppresses_the_flow(self, tray_app, fake_client, fake_screensaver) -> None:
+        fake_screensaver._active = False
+        rule = _make_hid_device(1).raw_rule
+        self._ruleset(tray_app, [(1, rule)])
+
+        self._insert(fake_client, rule)
+
+        assert tray_app._engine._hid_pending_devices == set()
+        assert not tray_app._hid_lock_timer.isActive()
+        assert 1 in tray_app._open_dialogs, "the device prompts instead of being auto-allowed"
+        assert fake_client.apply_policy_calls == []
+        tray_app._open_dialogs[1].close()
+
+    def test_a_non_matching_block_rule_does_not_suppress(self, tray_app, fake_client, fake_screensaver) -> None:
+        fake_screensaver._active = False
+        rule = _make_hid_device(1).raw_rule
+        other = rule.replace("1234:abcd", "9999:0000")
+        self._ruleset(tray_app, [(1, other)])
+
+        self._insert(fake_client, rule)
+
+        assert tray_app._engine._hid_pending_devices == {1}
+        tray_app._hid_lock_timer.stop()
+
+    def test_no_ruleset_yet_does_not_suppress(self, tray_app, fake_client, fake_screensaver) -> None:
+        fake_screensaver._active = False
+
+        self._insert(fake_client, _make_hid_device(1).raw_rule)
+
+        assert tray_app._engine._hid_pending_devices == {1}
+        tray_app._hid_lock_timer.stop()
+
+    def test_a_failed_read_keeps_the_ruleset_and_the_allow_cache(self, tray_app, fake_client,
+                                                                 fake_screensaver) -> None:
+        deny = _make_hid_device(1).raw_rule
+        allow = deny.replace("block ", "allow ", 1)
+        self._ruleset(tray_app, [(1, deny), (2, allow)])
+        assert tray_app._engine._ruleset == [(1, deny), (2, allow)]
+        assert "abc123" in tray_app._engine._permanent_allow_hashes
+
+        tray_app._engine.on_list_rules_result(None)
+
+        assert tray_app._engine._ruleset == [(1, deny), (2, allow)], "a failed read is not an empty ruleset"
+        assert "abc123" in tray_app._engine._permanent_allow_hashes, "the failure must not wipe the cache"
+
+    def test_an_empty_answer_really_clears_the_ruleset(self, tray_app) -> None:
+        self._ruleset(tray_app, [(1, _make_hid_device(1).raw_rule)])
+
+        self._ruleset(tray_app, [])
+
+        assert tray_app._engine._ruleset == []
+
+
 class TestLockAvailability:
     """The app must track whether screen locking is available and, when it
     is not: (a) not schedule the HID lock flow (the 'Locking screen…' notice

@@ -282,13 +282,20 @@ class DeviceListWindow(QMainWindow):
         self._pending_devices = devices
         self._client.list_rules()
 
-    def _on_list_rules_result(self, rules: list[tuple[int, str]]) -> None:
-        if self._refresh_pending:
+    def _on_list_rules_result(self, rules: list[tuple[int, str]] | None) -> None:
+        if not self._refresh_pending:
+            return
+        if rules is None:
+            # A failed read is not an empty ruleset: keep the table we have
+            # rather than repainting every device as Temporary.
+            log.warning("Rules refresh failed transiently -- keeping the previous table")
             self._refresh_pending = False
-            self._model.set_devices(self._pending_devices, _permanent_rule_strings(rules))
-            if not self._columns_sized:
-                self._view.resizeColumnsToContents()
-                self._columns_sized = True
+            return
+        self._refresh_pending = False
+        self._model.set_devices(self._pending_devices, _permanent_rule_strings(rules))
+        if not self._columns_sized:
+            self._view.resizeColumnsToContents()
+            self._columns_sized = True
 
     def showEvent(self, event: QShowEvent) -> None:
         super().showEvent(event)
