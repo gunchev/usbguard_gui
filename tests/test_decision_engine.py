@@ -599,10 +599,9 @@ class TestHIDPermanentlyAllowed:
 class TestLockAvailability:
     """The app must track whether screen locking is available and, when it
     is not: (a) not schedule the HID lock flow (the 'Locking screen…' notice
-    would be a lie and the pending devices could never be auto-allowed),
-    (b) tell the user the narrowed scope of the outage (HID allows only —
-    Block/Reject and non-HID allows stay live), and (c) leave the fine
-    gating to the dialog and device-list menu."""
+    would be a lie and the pending devices could never be auto-allowed), and
+    (b) tell the user that only the automatic handling is off, while manual
+    Allow, Block and Reject keep working from the prompt."""
 
     _HID_RULE = (
         'block id 1234:abcd serial "" name "Test Keyboard" '
@@ -630,14 +629,15 @@ class TestLockAvailability:
 
     def test_unavailable_notice_names_the_narrowed_scope(self, tray_app, fake_screensaver, mocker) -> None:
         """The notice must promise exactly what still works: a vague 'actions
-        disabled' would tell the user to stop denying devices they can deny."""
+        disabled' would tell the user to stop allowing or denying devices they
+        can still act on."""
         notify = mocker.patch.object(tray_app._tray, "showMessage")
         fake_screensaver._connected = False
         fake_screensaver.connection_changed.emit(False)
 
         title, body = notify.call_args.args[0], notify.call_args.args[1]
         assert title == "Screen locking unavailable"
-        assert "Block and Reject still work" in body
+        assert "Allow, Block and Reject still work" in body
         assert "HID" in body
 
     def test_lock_notices_are_log_only_when_hid_treatment_disabled(self, tray_app, fake_screensaver, mocker) -> None:
@@ -655,8 +655,8 @@ class TestLockAvailability:
 
     def test_reenabling_treatment_during_an_outage_announces_it(self, tray_app, fake_screensaver, mocker) -> None:
         """The outage began while the treatment was off, so it was log-only.
-        Turning the treatment back on arms the gate at once and must say why
-        Allow just went grey on HID devices."""
+        Turning the treatment back on re-arms the automatic flow and must say
+        why HID devices stopped being handled automatically."""
         notify = mocker.patch.object(tray_app._tray, "showMessage")
         tray_app._on_disable_hid_toggled(True)
         fake_screensaver._connected = False
@@ -703,8 +703,8 @@ class TestLockAvailability:
         assert notify.call_count == 1
 
     def test_hid_insert_prompts_when_lock_unavailable(self, tray_app, fake_client, fake_screensaver) -> None:
-        """No lock flow: the HID device goes through the normal prompt path
-        (whose Allow is gated, Block/Reject live) instead of the deferred lock."""
+        """No automatic lock flow: the HID device goes through the normal prompt
+        path instead of the deferred lock."""
         fake_screensaver.connection_changed.emit(False)
 
         fake_client.device_presence_changed.emit(1, 1, int(DeviceTarget.BLOCK), self._HID_RULE, {})
@@ -2279,11 +2279,12 @@ class TestForgedInterfaceList:
         assert tray_app._open_dialogs == {}
         assert fake_client.apply_policy_calls == []
 
-    def test_a_keyboard_stays_lock_gated_in_the_prompt(self, fake_client, fake_settings) -> None:
-        """With no working screen lock the gate must still see a HID device."""
+    def test_a_keyboard_is_not_lock_gated_in_the_prompt(self, fake_client, fake_settings) -> None:
+        """A manual allow needs no lock; the device is still classified HID."""
         dialog = DeviceActionDialog(Device.from_dbus(9, self.KEYBOARD_POSING_AS_STORAGE), client=fake_client,
                                     screensaver=_FakeScreensaver(connected=False), settings=fake_settings)
 
-        assert not dialog._btn_allow_once.isEnabled()
-        assert not dialog._btn_allow_always.isEnabled()
+        assert dialog.device.has_hid_interface()
+        assert dialog._btn_allow_once.isEnabled()
+        assert dialog._btn_allow_always.isEnabled()
         assert dialog._btn_block_once.isEnabled()

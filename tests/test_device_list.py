@@ -244,11 +244,11 @@ class TestApplyConnectionWarning:
 
 
 class TestApplyLockUnavailable:
-    """When screen locking is unavailable only a HID allow is refused.
+    """A manual click is never lock-gated.
 
-    Block always applies — denying a suspicious device must not depend on
-    the locker — and a non-HID allow never needed one.  Special HID
-    treatment off disarms the gate entirely."""
+    The lock guards the automatic HID flow in the engine; from the device
+    list, Allow, Block and Reject all work while the locker is down.
+    """
 
     _NON_HID_RULE = (
         'block id 1234:abcd serial "" name "Test Hub" '
@@ -257,8 +257,8 @@ class TestApplyLockUnavailable:
     )
 
     @pytest.mark.parametrize("persistence", [Persistence.ALWAYS, Persistence.ONCE])
-    def test_hid_allow_refused_and_not_applied_when_lock_unavailable(self, window, client, screensaver, mocker,
-                                                                     persistence: Persistence) -> None:
+    def test_hid_allow_applies_when_lock_unavailable(self, window, client, screensaver, mocker,
+                                                     persistence: Persistence) -> None:
         from PyQt6.QtWidgets import QMessageBox
 
         screensaver._connected = False
@@ -266,8 +266,8 @@ class TestApplyLockUnavailable:
 
         window._apply(_make_device(1), DeviceTarget.ALLOW, persistence=persistence)
 
-        assert warn.called
-        assert client.apply_policy_calls == []
+        assert not warn.called
+        assert client.apply_policy_calls == [(1, DeviceTarget.ALLOW, persistence)]
 
     @pytest.mark.parametrize("persistence", [Persistence.ONCE, Persistence.ALWAYS])
     def test_block_applies_while_lock_unavailable(self, window, client, screensaver, mocker,
@@ -309,15 +309,9 @@ class TestApplyLockUnavailable:
         assert not warn.called
         assert client.apply_policy_calls == [(1, DeviceTarget.ALLOW, Persistence.ONCE)]
 
-    @pytest.mark.parametrize("target", [DeviceTarget.BLOCK, DeviceTarget.REJECT])
-    @pytest.mark.parametrize("is_hid", [True, False])
-    def test_action_enabled_matrix(self, window, screensaver, target: DeviceTarget, is_hid: bool) -> None:
-        """Menu gating mirrors the dialog: only HID Allow is refused."""
-        screensaver._connected = False
-        device = _make_device(1) if is_hid else Device.from_dbus(1, self._NON_HID_RULE)
-
-        expected = not (is_hid and target is DeviceTarget.ALLOW)
-        assert window._action_enabled(device, target) is expected
+    def test_the_menu_has_no_lock_gate(self, window) -> None:
+        """Only the daemon connection can refuse a manual action."""
+        assert not hasattr(window, "_action_enabled")
 
     def test_apply_without_warning_when_lock_available(self, window, client, screensaver, mocker):
         from PyQt6.QtWidgets import QMessageBox

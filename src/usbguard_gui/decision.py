@@ -121,9 +121,8 @@ class DecisionEngine(QObject):
         self._next_unlock_cycle_id: int = 0
         self._permanent_allow_hashes: set[str] = set()
         # Whether screen locking is available (ScreenSaver service reachable).
-        # While False, a lock-gated HID allow cannot proceed (gate.hid_allow_gated)
-        # and the user is noticed — see on_lock_availability_changed.  Block,
-        # Reject and non-HID allows are never gated on it.
+        # While False the automatic HID flows do not run: no allow behind the
+        # lock, no deferred lock.  Manual allows are never lock-gated.
         self._lock_available: bool = screensaver.connected
         self._lock_state_confirmed: bool = False
 
@@ -458,8 +457,9 @@ class DecisionEngine(QObject):
     def _notify_lock_unavailable(self) -> None:
         self.notify.emit(
             LOCK_UNAVAILABLE_NOTICE_TITLE,
-            "Screen locking is unavailable, so HID devices cannot be allowed. "
-            "Block and Reject still work. Devices remain blocked by USBGuard's policy.",
+            "Screen locking is unavailable, so automatic HID handling is off: HID devices "
+            "prompt instead of being allowed behind a lock. Allow, Block and Reject still "
+            "work from the prompt. Devices remain blocked by USBGuard's policy until you decide.",
             NOTIFY_WARNING,
             10000,
         )

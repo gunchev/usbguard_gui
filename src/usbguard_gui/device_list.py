@@ -13,8 +13,8 @@ from PyQt6.QtWidgets import QAbstractItemView, QHeaderView, QMainWindow, QMenu, 
     QVBoxLayout, QWidget
 
 from usbguard_gui.device import Device, DeviceTarget, Persistence, rule_is_broader_than_device, rule_matches_device
-from usbguard_gui.gate import BlockReason, block_reason, hid_allow_gated, lock_gate_open
-from usbguard_gui.ui_strings import DAEMON_NOT_CONNECTED_WARNING, LOCK_UNAVAILABLE_WARNING, MESSAGE_BOX_TITLE
+from usbguard_gui.gate import BlockReason, block_reason
+from usbguard_gui.ui_strings import DAEMON_NOT_CONNECTED_WARNING, MESSAGE_BOX_TITLE
 
 log = logging.getLogger(__name__)
 
@@ -328,28 +328,10 @@ class DeviceListWindow(QMainWindow):
         for index, (label, target, persistence) in enumerate(self._menu_actions(device)):
             if index == 2:
                 menu.addSeparator()
-            action = menu.addAction(label, lambda _checked=False, t=target, p=persistence: self._apply(device, t, p))
-            if action is not None and not self._action_enabled(device, target):
-                action.setEnabled(False)
+            menu.addAction(label, lambda _checked=False, t=target, p=persistence: self._apply(device, t, p))
         vp = self._view.viewport()
         assert vp is not None
         menu.exec(vp.mapToGlobal(pos))
-
-    def _hid_treatment_enabled(self) -> bool:
-        """Special HID treatment as the gate sees it."""
-        return not self._app_settings.disable_hid_treatment()
-
-    def _action_enabled(self, device: Device, target: DeviceTarget) -> bool:
-        """Whether `target` clears the lock gate for `device`.
-
-        Mirrors the dialog: only a HID allow is refused while the screen
-        cannot be locked (and only with special HID treatment on); Block,
-        Reject and non-HID allows always work.
-        """
-        if target is not DeviceTarget.ALLOW:
-            return True
-        return not hid_allow_gated(lock_gate_open(self._screensaver), is_hid=device.has_hid_interface(),
-                                   hid_treatment_enabled=self._hid_treatment_enabled())
 
     #: The action set, shared verbatim with the tray dialog.
     _ACTION_SET: tuple[tuple[str, DeviceTarget, Persistence], ...] = (
@@ -380,30 +362,15 @@ class DeviceListWindow(QMainWindow):
         # invariant: `Once` *must* remove, or the old rule survives the click
         # and silently re-asserts at the next reboot -- the exact divergence
         # this action set exists to eliminate.
-        # The lock gate refuses only a HID allow while the screen cannot be
-        # locked (and only with special HID treatment on): Block and Reject
-        # need no lock and must stay available while the locker is down.
-        reason = block_reason(self._client.connected, lock_gate_open(self._screensaver), target=target,
-                              is_hid=device.has_hid_interface(),
-                              hid_treatment_enabled=self._hid_treatment_enabled())
+        # A manual click is never lock-gated: the click is proof a person is
+        # present.  Only a disconnected daemon refuses it.
+        reason = block_reason(self._client.connected)
         if reason is BlockReason.DAEMON_DISCONNECTED:
             log.warning("Action %s on device %d not applied: USBGuard daemon not connected", target.name, device.number)
             QMessageBox.warning(
                 self,
                 MESSAGE_BOX_TITLE,
                 DAEMON_NOT_CONNECTED_WARNING,
-            )
-            return
-        if reason is BlockReason.LOCK_UNAVAILABLE:
-            log.warning(
-                "Action %s on device %d not applied: screen locking is unavailable",
-                target.name,
-                device.number,
-            )
-            QMessageBox.warning(
-                self,
-                MESSAGE_BOX_TITLE,
-                LOCK_UNAVAILABLE_WARNING,
             )
             return
         # `Once` needs the raw rule too, not just `Always`: the client keys the

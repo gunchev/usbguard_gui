@@ -8,8 +8,8 @@ from PyQt6.QtCore import Qt, QTimer
 from PyQt6.QtWidgets import QDialog, QDialogButtonBox, QFormLayout, QLabel, QMessageBox, QPushButton, QVBoxLayout
 
 from usbguard_gui.device import Device, DeviceTarget, Persistence
-from usbguard_gui.gate import BlockReason, block_reason, hid_allow_gated, lock_gate_open
-from usbguard_gui.ui_strings import DAEMON_NOT_CONNECTED_WARNING, LOCK_UNAVAILABLE_WARNING, MESSAGE_BOX_TITLE
+from usbguard_gui.gate import BlockReason, block_reason
+from usbguard_gui.ui_strings import DAEMON_NOT_CONNECTED_WARNING, MESSAGE_BOX_TITLE
 
 if TYPE_CHECKING:
     from PyQt6.QtWidgets import QWidget
@@ -36,7 +36,6 @@ class DeviceActionDialog(QDialog):
         super().__init__(parent)
         self.device = device
         self._client = client
-        self._screensaver = screensaver
         self._settings = settings
         self._review = review
         self._result_target: DeviceTarget | None = None
@@ -118,44 +117,7 @@ class DeviceActionDialog(QDialog):
         if self._review:
             self._btn_allow_always.hide()
 
-        # Track lock availability so the Allow buttons follow it while the
-        # dialog is open.  Without the monitor (old callers) no gating happens.
-        # Connected as a bound method (not a lambda) and explicitly torn
-        # down in _on_finished_cleanup: a lambda closing over `self` gives
-        # PyQt no way to auto-disconnect when the dialog is destroyed, which
-        # would otherwise leak every dialog for the life of the long-running
-        # tray process (connection_changed lives on the app's single
-        # long-lived ScreensaverMonitor).
-        if self._screensaver is not None:
-            self._screensaver.connection_changed.connect(self._on_connection_changed)
         self.finished.connect(self._on_finished_cleanup)
-        self._update_actions_enabled()
-
-    def _hid_treatment_enabled(self) -> bool:
-        """Special HID treatment as the gate sees it."""
-        return not self._settings.disable_hid_treatment()
-
-    def _allow_enabled(self) -> bool:
-        """Whether Allow may be applied from this dialog.
-
-        Only a lock-gated HID allow is refused (see `gate.hid_allow_gated`):
-        without a working screen lock, allowing a keyboard would hand an
-        attached-device attacker an unlocked session — exactly what this app
-        exists to prevent.  Block, Reject and non-HID allows need no lock, so
-        they stay available while the locker is down; denying a suspicious
-        device must not depend on infrastructure that is itself broken.
-        """
-        return not hid_allow_gated(lock_gate_open(self._screensaver), is_hid=self.device.has_hid_interface(),
-                                   hid_treatment_enabled=self._hid_treatment_enabled())
-
-    def _update_actions_enabled(self) -> None:
-        allow_enabled = self._allow_enabled()
-        for button in (self._btn_allow_always, self._btn_allow_once):
-            button.setEnabled(allow_enabled)
-
-    def refresh_actions_enabled(self) -> None:
-        """Recompute the button states — e.g. after the HID-treatment toggle."""
-        self._update_actions_enabled()
 
     def _update_device_details(self) -> None:
         while self._device_form.rowCount():
@@ -172,7 +134,6 @@ class DeviceActionDialog(QDialog):
         """Retarget the dialog and its displayed details to a present instance."""
         self.device = device
         self._update_device_details()
-        self._update_actions_enabled()
         self.set_device_present(True)
 
     def set_device_present(self, present: bool) -> None:
@@ -197,24 +158,17 @@ class DeviceActionDialog(QDialog):
         """Whether this dialog is the post-unlock review of a revoked device."""
         return self._review
 
-    def _on_connection_changed(self, _available: bool) -> None:
-        self._update_actions_enabled()
-
     def _on_finished_cleanup(self) -> None:
-        """Detach from the long-lived screensaver monitor, exactly once.
+        """Release the dialog exactly once.
 
         ``finished`` can arrive more than once: closing the dialog and then
         rejecting it -- or a button click racing a programmatic close from the
-        device-removed handler -- emits it again.  A second ``disconnect`` on an
-        already-detached signal raises ``TypeError`` inside a Qt slot, and PyQt
-        turns that into an abort: the whole tray process dies, not just the
-        dialog.  Idempotency here is load-bearing, not tidiness.
+        device-removed handler -- emits it again.  The guard keeps the
+        teardown one-shot.
         """
         if self._cleanup_done:
             return
         self._cleanup_done = True
-        if self._screensaver is not None:
-            self._screensaver.connection_changed.disconnect(self._on_connection_changed)
         self.deleteLater()
 
     def _start_timeout(self) -> None:
@@ -256,24 +210,15 @@ class DeviceActionDialog(QDialog):
 
         The dialog stays open so the user can retry once the connection is
         back — silently accepting the click would make them believe the
-        action was applied.  The lock half refuses only a HID allow while
-        the screen cannot be locked; Block and Reject need no lock.
+        action was applied.  Only a disconnected daemon refuses a click: a
+        manual allow is never lock-gated.
         """
-        reason = block_reason(self._client.connected, lock_gate_open(self._screensaver), target=target,
-                              is_hid=self.device.has_hid_interface(),
-                              hid_treatment_enabled=self._hid_treatment_enabled())
+        reason = block_reason(self._client.connected)
         if reason is BlockReason.DAEMON_DISCONNECTED:
             QMessageBox.warning(
                 self,
                 MESSAGE_BOX_TITLE,
                 DAEMON_NOT_CONNECTED_WARNING,
-            )
-            return True
-        if reason is BlockReason.LOCK_UNAVAILABLE:
-            QMessageBox.warning(
-                self,
-                MESSAGE_BOX_TITLE,
-                LOCK_UNAVAILABLE_WARNING,
             )
             return True
         return False

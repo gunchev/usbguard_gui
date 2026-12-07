@@ -26,33 +26,10 @@ _RULE = (
 )
 
 
-class TestDialogLockUnavailable:
-    """When screen locking is unavailable only a lock-gated HID allow is
-    refused.  Block, Reject and non-HID allows need no lock — denying a
-    suspicious device must not depend on infrastructure that is itself
-    broken — so they stay live while the locker is down."""
-
-    _HUB_RULE = (
-        'block id 1234:abcd serial "" name "Test Hub" '
-        'hash "abc123" parent-hash "" via-port "1-1" '
-        "with-interface ff:00:00 with-connect-type hotplug"
-    )
-
-    @pytest.fixture()
-    def buttons(self, dialog_with_screensaver):
-        dialog = dialog_with_screensaver[0]
-        return [dialog._btn_allow_always, dialog._btn_allow_once, dialog._btn_block_once,
-                dialog._btn_block_always, dialog._btn_close]
-
-    @pytest.fixture()
-    def allow_buttons(self, dialog_with_screensaver):
-        dialog = dialog_with_screensaver[0]
-        return [dialog._btn_allow_always, dialog._btn_allow_once]
-
-    @pytest.fixture()
-    def deny_buttons(self, dialog_with_screensaver):
-        dialog = dialog_with_screensaver[0]
-        return [dialog._btn_block_once, dialog._btn_block_always, dialog._btn_close]
+class TestManualAllowsAreNotLockGated:
+    """A deliberate click is proof a person is present, so a HID allow works
+    even when the screen cannot be locked.  The lock guards only the automatic
+    HID flow, which lives in the engine (see docs/USAGE.md -> HID Devices)."""
 
     @pytest.fixture()
     def dialog_with_screensaver(self, qapp, qtbot):
@@ -62,61 +39,26 @@ class TestDialogLockUnavailable:
         qtbot.addWidget(dialog)
         return dialog, screensaver
 
-    def test_allow_disabled_but_deny_live_when_lock_unavailable(self, allow_buttons, deny_buttons) -> None:
-        assert all(not btn.isEnabled() for btn in allow_buttons)
-        assert all(btn.isEnabled() for btn in deny_buttons)
-
-    def test_buttons_enabled_when_lock_available(self, qapp, qtbot) -> None:
-        screensaver = _FakeScreensaver(connected=True)
-        dialog = _dialog(_make_device(), _FakeClient(), screensaver=screensaver)
-        qtbot.addWidget(dialog)
+    def test_every_button_is_enabled_without_a_locker(self, dialog_with_screensaver) -> None:
+        dialog, _ = dialog_with_screensaver
 
         for btn in (dialog._btn_allow_always, dialog._btn_allow_once, dialog._btn_block_once,
                     dialog._btn_block_always, dialog._btn_close):
             assert btn.isEnabled()
-
-    def test_buttons_enabled_without_screensaver(self, qapp, qtbot) -> None:
-        """Callers that do not pass a monitor are not gated (old behaviour)."""
-        dialog = _dialog(_make_device(), _FakeClient())
-        qtbot.addWidget(dialog)
-
-        for btn in (dialog._btn_allow_always, dialog._btn_allow_once, dialog._btn_block_once,
-                    dialog._btn_block_always, dialog._btn_close):
-            assert btn.isEnabled()
-
-    def test_buttons_follow_lock_state_changes(self, dialog_with_screensaver, buttons, allow_buttons,
-                                               deny_buttons) -> None:
-        _, screensaver = dialog_with_screensaver
-        assert all(not btn.isEnabled() for btn in allow_buttons)
-        assert all(btn.isEnabled() for btn in deny_buttons)
-
-        # The monitor updates its property and then emits (like the real
-        # _on_connected), so mirror that ordering in the fake.
-        screensaver._connected = True
-        screensaver.connection_changed.emit(True)
-        assert all(btn.isEnabled() for btn in buttons)
-
-        screensaver._connected = False
-        screensaver.connection_changed.emit(False)
-        assert all(not btn.isEnabled() for btn in allow_buttons)
-        assert all(btn.isEnabled() for btn in deny_buttons)
 
     @pytest.mark.parametrize("handler", ["_on_allow_always", "_on_allow_once"])
-    def test_allow_handlers_warn_and_record_nothing(self, dialog_with_screensaver, mocker, handler: str) -> None:
-        """If an allow handler runs while lock is unavailable (e.g. the state
-        flips after the buttons were enabled), it must warn, not record."""
+    def test_allow_handlers_apply_without_a_locker(self, dialog_with_screensaver, mocker, handler: str) -> None:
         dialog, _ = dialog_with_screensaver
         warn = mocker.patch.object(QMessageBox, "warning")
 
         getattr(dialog, handler)()
 
-        assert warn.called
-        assert dialog.result_target is None
+        assert not warn.called
+        assert dialog.result_target is DeviceTarget.ALLOW
         dialog.close()
 
     @pytest.mark.parametrize("handler", ["_on_block_once", "_on_block_always"])
-    def test_block_handlers_apply_while_lock_unavailable(self, dialog_with_screensaver, mocker, handler: str) -> None:
-        """Block needs no lock: the click records normally, no warning."""
+    def test_block_handlers_apply_without_a_locker(self, dialog_with_screensaver, mocker, handler: str) -> None:
         dialog, _ = dialog_with_screensaver
         warn = mocker.patch.object(QMessageBox, "warning")
 
@@ -126,45 +68,16 @@ class TestDialogLockUnavailable:
         assert dialog.result_target is DeviceTarget.BLOCK
         dialog.close()
 
-    def test_non_hid_allow_stays_available_while_lock_unavailable(self, qapp, qtbot, mocker) -> None:
-        """A non-HID device never relied on the lock, so Allow works."""
-        screensaver = _FakeScreensaver(connected=False)
-        dialog = _dialog(Device.from_dbus(1, self._HUB_RULE), _FakeClient(),
-                         screensaver=screensaver, settings=_FakeSettings())
-        qtbot.addWidget(dialog)
-        warn = mocker.patch.object(QMessageBox, "warning")
+    def test_lock_state_changes_do_not_touch_the_buttons(self, dialog_with_screensaver) -> None:
+        dialog, screensaver = dialog_with_screensaver
 
-        dialog._on_allow_once()
-
-        assert not warn.called
-        assert dialog.result_target is DeviceTarget.ALLOW
-
-    def test_treatment_disabled_keeps_hid_allow_while_lock_unavailable(self, qapp, qtbot, mocker) -> None:
-        """Special HID treatment off ⇒ the gate is disarmed entirely."""
-        screensaver = _FakeScreensaver(connected=False)
-        dialog = _dialog(_make_device(), _FakeClient(), screensaver=screensaver,
-                         settings=_FakeSettings(disable_hid_treatment=True))
-        qtbot.addWidget(dialog)
-        warn = mocker.patch.object(QMessageBox, "warning")
-
-        dialog._on_allow_once()
-
-        assert not warn.called
-        assert dialog.result_target is DeviceTarget.ALLOW
-        assert dialog._btn_allow_once.isEnabled()
-
-    def test_refresh_actions_enabled_follows_the_treatment_toggle(self, qapp, qtbot) -> None:
-        """The tray menu toggle must re-arm/disarm an already-open dialog."""
-        screensaver = _FakeScreensaver(connected=False)
-        settings = _FakeSettings()
-        dialog = _dialog(_make_device(), _FakeClient(), screensaver=screensaver, settings=settings)
-        qtbot.addWidget(dialog)
-        assert not dialog._btn_allow_once.isEnabled()
-
-        settings.set_disable_hid_treatment(True)
-        dialog.refresh_actions_enabled()
+        screensaver._connected = True
+        screensaver.connection_changed.emit(True)
+        screensaver._connected = False
+        screensaver.connection_changed.emit(False)
 
         assert dialog._btn_allow_once.isEnabled()
+        assert dialog._btn_allow_always.isEnabled()
 
 
 class TestCloseIsDefaultButton:
@@ -431,18 +344,17 @@ class TestCleanupIsIdempotent:
 
         assert dialog._cleanup_done is True
 
-    def test_the_monitor_is_detached_exactly_once(self, qapp) -> None:
+    def test_the_dialog_does_not_listen_to_the_monitor(self, qapp) -> None:
+        """Manual allows are not lock-gated, so the dialog needs no lock wiring."""
         screensaver = _FakeScreensaver()
         dialog = _dialog(_make_device(), _FakeClient(), screensaver=screensaver)
         dialog.show()
         qapp.processEvents()
-        assert screensaver.receivers(screensaver.connection_changed) == 1
+        assert screensaver.receivers(screensaver.connection_changed) == 0
 
         dialog.close()
         dialog.reject()
         qapp.processEvents()
-
-        assert screensaver.receivers(screensaver.connection_changed) == 0
 
     def test_cleanup_without_a_screensaver_is_still_safe(self, qapp) -> None:
         dialog = _dialog(_make_device(), _FakeClient())
