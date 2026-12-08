@@ -216,6 +216,22 @@ class TestQuarantineDialog:
             assert not button.isDefault()
             assert not button.autoDefault()
 
+    def test_a_compromised_device_warns_about_the_password(self, qapp, qtbot) -> None:
+        dialog = QuarantineDialog(name="Kbd", device_id="1:2", port="1-1", present=True,
+                                  compromised=True)
+        qtbot.addWidget(dialog)
+
+        texts = [label.text() for label in dialog.findChildren(QLabel)]
+
+        assert any("Treat it as compromised" in text for text in texts)
+
+    def test_a_normal_device_does_not_claim_the_password_was_typed(self, qapp, qtbot) -> None:
+        dialog = self._dialog(qtbot)
+
+        texts = [label.text().lower() for label in dialog.findChildren(QLabel)]
+
+        assert not any("compromised" in text for text in texts)
+
 
 def _make_device() -> Device:
     return Device.from_dbus(1, _RULE)

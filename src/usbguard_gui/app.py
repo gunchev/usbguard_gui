@@ -332,15 +332,9 @@ class USBGuardTrayApp:
                 self._engine.on_device_removed(Device.from_dbus(device_id, device_rule))
                 return
 
-            if event == PresenceEvent.UPDATE:
-                # Keep the engine's live-device map current; an UPDATE is not
-                # an insertion and must not spawn a dialog or a lock flow.
-                self._engine.on_device_updated(Device.from_dbus(device_id, device_rule))
-                return
-
             # Only react to new insertions — PRESENT fires for devices already
-            # connected at daemon start; neither it nor UPDATE should spawn a
-            # dialog.
+            # connected at daemon start, and UPDATE reports policy changes;
+            # neither should spawn a dialog.
             if event != PresenceEvent.INSERT:
                 log.debug("DevicePresenceChanged: id=%d skipped (not INSERT)", device_id)
                 return
@@ -470,7 +464,8 @@ class USBGuardTrayApp:
             self._on_quarantine_updated(entry)
             return
         dialog = QuarantineDialog(name=entry.name, device_id=entry.device_id,
-                                  port=entry.port, present=entry.present)
+                                  port=entry.port, present=entry.present,
+                                  compromised=entry.compromised)
         dialog.keep_once.connect(lambda key=entry.key: self._engine.keep_quarantined(key))
         dialog.keep_always.connect(lambda key=entry.key: self._engine.keep_quarantined(key, always=True))
         dialog.block_always.connect(lambda key=entry.key: self._engine.block_quarantined(key))

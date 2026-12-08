@@ -263,7 +263,7 @@ class QuarantineDialog(QDialog):
     block_always = pyqtSignal()
 
     def __init__(self, *, name: str, device_id: str, port: str, present: bool,
-                 parent: QWidget | None = None) -> None:
+                 compromised: bool = False, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._allow_close = False
         self.setWindowTitle("HID device disabled after unlock")
@@ -288,6 +288,16 @@ class QuarantineDialog(QDialog):
         form.addRow("USB ID:", self._plain_label(device_id))
         form.addRow("Port:", self._port_label)
         layout.addLayout(form)
+
+        if compromised:
+            # A baseline keyboard vanished or the cycle could not be verified:
+            # the password may have gone to this device, not the owner's.
+            warning = QLabel(
+                "Your password may have been typed into this device. Treat it as compromised: "
+                "change any password you entered while it was attached."
+            )
+            warning.setWordWrap(True)
+            layout.addWidget(warning)
 
         self._status = QLabel()
         self._status.setWordWrap(True)
