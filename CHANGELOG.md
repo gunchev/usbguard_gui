@@ -1,3 +1,31 @@
+## 0.13.1 — 2026-12-08
+
+### Changes since v0.13.0
+
+- 1cedc72 Release 0.13.0
+- 923b2c0 fix: close the worthwhile HID quarantine Low findings
+- 5ff25e1 fix: close the HID quarantine review findings
+- cb8ba02 docs: record the HID quarantine as implemented
+- 3cf7d62 feat: quarantine revoked HID allows behind a persistent warning
+- 4169391 feat: arm only a possible only-keyboard and exempt only a proven one
+- e467308 feat: track live inputs and the lock-time baseline
+- d54fe7a fix: keep the last-known ruleset and suppress HID auto-allow on a deny rule
+- 1aae11b fix: stop lock-gating manual HID allows
+- 90902dc docs: design the HID unlock quarantine and restate the HID contract
+- 131c610 docs: remove the superseded HID review
+- 236afd7 Release 0.12.1
+- c4f6322 docs: dedupe and refresh TODO references
+- 7b25c80 docs: slim the README and move the detail into docs/
+- 03fc50c fix: revoke HID auto-allows at unlock before review
+- 2453f2e docs: review the HID unlock hand-off
+- b92c1b1 fix: reject stray quotes when tokenising device rules
+- 19a4d9e docs: fold the core-refactor plan into DONE and TODO
+- a688189 chore: migrate the repo context graph from graft to trail
+- 02462ea docs: extend the review to master at v0.12.0
+- 52ecff1 fix: read device rules by token so a name cannot forge the interface list
+- f0028b6 docs: replace the old audits and reviews with the 2026-11-15 review
+- 1ebe92f Trail code integration.
+
 ## 0.13.0 — 2026-12-08
 
 ### Changes since v0.12.1
