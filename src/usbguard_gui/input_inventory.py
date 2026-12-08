@@ -44,6 +44,7 @@ _BTN_TOUCH = 0x14A
 _ABS_X = 0x00
 _ABS_Y = 0x01
 _ABS_MT_POSITION_X = 0x35
+_INPUT_PROP_POINTER = 0x00
 _INPUT_PROP_DIRECT = 0x01
 
 
@@ -134,8 +135,17 @@ def read_input_inventory(root: Path = INPUT_CLASS_PATH) -> list[InputNode] | Non
                           for code in (*_LETTER_KEYS, *_DIGIT_KEYS, _KEY_ENTER, _KEY_SPACE))
         is_pointer = (any(_bitmap_has(keys, code) for code in (_BTN_LEFT, _BTN_TOUCH))
                       or any(_bitmap_has(abs_bits, code) for code in (_ABS_X, _ABS_Y)))
-        is_touchscreen = (_bitmap_has(props, _INPUT_PROP_DIRECT)
-                          and _bitmap_has(abs_bits, _ABS_MT_POSITION_X))
+        # A panel is touchscreen-like when it has an absolute position axis and
+        # either declares itself direct (multitouch) or reports touches without
+        # declaring itself a pointer (older single-touch panels).  A touchpad
+        # sets INPUT_PROP_POINTER, so it is never mistaken for one; over-
+        # classifying here only denies an exemption, which is the safe side.
+        has_position = any(_bitmap_has(abs_bits, code)
+                           for code in (_ABS_MT_POSITION_X, _ABS_X, _ABS_Y))
+        is_touchscreen = has_position and (
+            _bitmap_has(props, _INPUT_PROP_DIRECT)
+            or (_bitmap_has(keys, _BTN_TOUCH) and not _bitmap_has(props, _INPUT_PROP_POINTER))
+        )
 
         nodes.append(InputNode(
             node=entry.name,

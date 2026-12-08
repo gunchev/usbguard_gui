@@ -135,6 +135,15 @@ class DeviceActionDialog(QDialog):
     def device_present(self) -> bool:
         return self._device_present
 
+    def set_allow_enabled(self, enabled: bool) -> None:
+        """Temporarily disable the Allow buttons (e.g. while the screen is locked).
+
+        Block and Close stay live: denying a device is always safe, and the
+        dialog must never become unclosable.
+        """
+        self._btn_allow_always.setEnabled(enabled)
+        self._btn_allow_once.setEnabled(enabled)
+
     def _on_finished_cleanup(self) -> None:
         """Release the dialog exactly once.
 
