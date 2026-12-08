@@ -12,7 +12,8 @@ from conftest import IR_RULE, KEYBOARD_RULE
 from fakes import _FakeScreensaver, _FakeSettings
 
 from usbguard_gui.app import USBGuardTrayApp
-from usbguard_gui.decision import CONFIRM_PROMPT_TIMEOUT, MAX_PENDING_DECISIONS, dialog_identity, quarantine_key
+from usbguard_gui.decision import CONFIRM_PROMPT_TIMEOUT, MAX_PENDING_DECISIONS, dialog_identity, \
+    is_permanent_rule_id, quarantine_key
 from usbguard_gui.device import Device, DeviceTarget, Persistence, PresenceEvent
 from usbguard_gui.device_dialog import DeviceActionDialog
 from usbguard_gui.input_inventory import InputNode
@@ -147,13 +148,15 @@ class TestHIDAllowOnScreenLock:
         assert fake_client.apply_policy_calls == [(1, DeviceTarget.ALLOW, Persistence.UNCHANGED)]
         assert tray_app._engine._hid_pending_devices == set()
 
-    def test_allows_multiple_pending_devices(self, tray_app, fake_client) -> None:
+    def test_arms_only_one_pending_device(self, tray_app, fake_client) -> None:
+        """At most one unverified keyboard may be live behind a lock (§6.9)."""
         tray_app._engine._hid_pending_devices = {1, 2, 3}
         tray_app._engine.on_screensaver_locked(True)
-        assert len(fake_client.apply_policy_calls) == 3
-        for device_id in (1, 2, 3):
-            assert (device_id, DeviceTarget.ALLOW, Persistence.UNCHANGED) in fake_client.apply_policy_calls
-        assert tray_app._engine._hid_pending_devices == set()
+
+        assert len(fake_client.apply_policy_calls) == 1
+        assert fake_client.apply_policy_calls[0][1] == DeviceTarget.ALLOW
+        armed = fake_client.apply_policy_calls[0][0]
+        assert tray_app._engine._screensaver_pending_devices == {1, 2, 3} - {armed}
 
     def test_no_pending_no_action(self, tray_app, fake_client) -> None:
         tray_app._engine._hid_pending_devices = set()
@@ -166,12 +169,14 @@ class TestHIDAllowOnScreenLock:
         assert fake_client.apply_policy_calls == []
         assert tray_app._engine._hid_pending_devices == {1}  # preserved for next lock
 
-    def test_allows_only_matching_device_id(self, tray_app, fake_client) -> None:
+    def test_arms_one_of_several_pending_ids(self, tray_app, fake_client) -> None:
         tray_app._engine._hid_pending_devices = {1, 2}
         tray_app._engine.on_screensaver_locked(True)
-        assert len(fake_client.apply_policy_calls) == 2
-        assert all(call[1] == DeviceTarget.ALLOW for call in fake_client.apply_policy_calls)
-        assert all(call[2] is Persistence.UNCHANGED for call in fake_client.apply_policy_calls)
+        assert len(fake_client.apply_policy_calls) == 1
+        call = fake_client.apply_policy_calls[0]
+        assert call[1] is DeviceTarget.ALLOW
+        assert call[2] is Persistence.UNCHANGED
+        assert tray_app._engine._screensaver_pending_devices == {1, 2} - {call[0]}
 
 
 # ---------------------------------------------------------------------------
@@ -209,6 +214,16 @@ class TestHIDAllowRequiresLockedScreen:
 
         assert fake_client.apply_policy_calls == []
         assert tray_app._engine._hid_pending_devices == {1}  # still pending for the lock
+
+    def test_arms_only_one_device_from_a_snapshot(self, tray_app, fake_client, fake_screensaver) -> None:
+        """The safety net obeys the same one-armed-device bound as the lock path."""
+        tray_app._engine._hid_pending_devices = {1, 2}
+        fake_screensaver._active = True
+
+        fake_client.list_devices_result.emit([_make_hid_device(1), _make_hid_device(2)])
+
+        assert len(fake_client.apply_policy_calls) == 1
+        assert len(tray_app._engine._screensaver_pending_devices) == 1
 
     def test_failed_snapshot_leaves_the_pending_hid_set_alone(self, tray_app, fake_client, fake_screensaver) -> None:
         """`None` is a failed query, not an empty bus: the safety net must not
@@ -572,10 +587,11 @@ class TestHIDPermanentlyAllowed:
 
         assert "abc123" in tray_app._engine._permanent_allow_hashes
 
+    @pytest.mark.parametrize("rule_id", [0, -1])
     def test_cache_not_seeded_by_policy_changed_without_rule_id(self, tray_app, fake_client, fake_screensaver,
-                                                                qtbot) -> None:
-        """PolicyChanged with ALLOW but rule_id==0 (temporary rule) must not
-        seed the cache."""
+                                                                qtbot, rule_id: int) -> None:
+        """PolicyChanged with ALLOW but a sentinel rule id must not seed the
+        cache.  -1 is UINT32_MAX (a temporary rule) through the signed signal."""
         fake_client.device_policy_changed.emit(
             1,
             int(DeviceTarget.BLOCK),
@@ -583,7 +599,7 @@ class TestHIDPermanentlyAllowed:
             'allow id 1234:abcd serial "" name "Test Keyboard" '
             'hash "abc123" parent-hash "" via-port "1-1" '
             'with-interface 03:00:00 with-connect-type hotplug',
-            0,
+            rule_id,
             {},
         )
 
@@ -695,6 +711,23 @@ class TestArmingAndExemption:
         assert fake_client.apply_policy_calls == [(1, DeviceTarget.ALLOW, Persistence.UNCHANGED)]
         assert dialog_identity(_make_hid_device(1)) in tray_app._engine._locked_allows
 
+    def test_a_second_locked_insert_is_deferred(self, tray_app, fake_client,
+                                                fake_screensaver, mocker) -> None:
+        fake_screensaver._active = True
+        mocker.patch("usbguard_gui.decision.read_input_inventory", return_value=[])
+
+        fake_client.device_presence_changed.emit(
+            1, int(PresenceEvent.INSERT), int(DeviceTarget.BLOCK), _make_hid_device(1).raw_rule, {}
+        )
+        fake_client.device_presence_changed.emit(
+            2, int(PresenceEvent.INSERT), int(DeviceTarget.BLOCK), _make_hid_device(2).raw_rule, {}
+        )
+
+        assert [c for c in fake_client.apply_policy_calls if c[1] is DeviceTarget.ALLOW] == [
+            (1, DeviceTarget.ALLOW, Persistence.UNCHANGED)
+        ]
+        assert 2 in tray_app._engine._screensaver_pending_devices
+
     def test_the_only_keyboard_is_exempt_and_re_allowed(self, tray_app, fake_client,
                                                         fake_screensaver, mocker) -> None:
         device = self._arm_while_locked(
@@ -803,6 +836,30 @@ class TestRuleMatchSuppression:
 
         assert tray_app._engine._ruleset == []
 
+    def test_a_runtime_permanent_block_suppresses_without_a_rules_refresh(self, tray_app, fake_client,
+                                                                          fake_screensaver) -> None:
+        """The ruleset snapshot lags a durable write; the session denial must not."""
+        fake_screensaver._active = False
+        device = _make_hid_device(1)
+
+        tray_app._engine.apply_user_decision(device, DeviceTarget.BLOCK, Persistence.ALWAYS)
+
+        assert tray_app._engine._hid_flow_suppressed_by_rule(device) is True
+        fake_screensaver._active = True
+        fake_client.device_presence_changed.emit(
+            1, int(PresenceEvent.INSERT), int(DeviceTarget.BLOCK), device.raw_rule, {}
+        )
+        assert not any(call[1] is DeviceTarget.ALLOW for call in fake_client.apply_policy_calls)
+        assert 1 in tray_app._engine._screensaver_pending_devices
+
+    def test_a_permanent_allow_lifts_the_session_denial(self, tray_app) -> None:
+        device = _make_hid_device(1)
+        tray_app._engine.apply_user_decision(device, DeviceTarget.BLOCK, Persistence.ALWAYS)
+
+        tray_app._engine.apply_user_decision(device, DeviceTarget.ALLOW, Persistence.ALWAYS)
+
+        assert tray_app._engine._hid_flow_suppressed_by_rule(device) is False
+
 
 class TestLiveDeviceMapAndInputBaseline:
     """Slice 3: the engine tracks present devices and snapshots inputs at lock."""
@@ -844,6 +901,20 @@ class TestLiveDeviceMapAndInputBaseline:
         fake_screensaver.active_changed.emit(True)
 
         assert tray_app._engine._input_baseline is None
+
+
+class TestPermanentRuleId:
+    """The daemon's unsigned sentinels arrive through a signed 32-bit signal."""
+
+    @pytest.mark.parametrize(("rule_id", "expected"), [
+        (5, True),
+        (-2147483648, True),  # 0x80000000: a real unsigned id above the sign bit
+        (0, False),
+        (-1, False),   # UINT32_MAX: a temporary rule
+        (-2, False),   # UINT32_MAX - 1: the implicit rule
+    ])
+    def test_the_daemon_sentinels_are_not_permanent(self, rule_id: int, expected: bool) -> None:
+        assert is_permanent_rule_id(rule_id) is expected
 
 
 class TestLockAvailability:
@@ -1016,8 +1087,8 @@ class TestHIDLockTimerNotExtendedByLaterInserts:
         )
         tray_app._hid_lock_timer.stop()  # don't leak a 5 s timer into later tests
 
-    def test_the_earliest_scheduled_lock_covers_every_pending_device(self, tray_app, fake_client,
-                                                                     fake_screensaver) -> None:
+    def test_the_earliest_scheduled_lock_arms_one_and_defers_the_rest(self, tray_app, fake_client,
+                                                                      fake_screensaver) -> None:
         self._insert(fake_client, 1, self._RULE_A)
         self._insert(fake_client, 2, self._RULE_B)
         tray_app._hid_lock_timer.stop()
@@ -1026,9 +1097,9 @@ class TestHIDLockTimerNotExtendedByLaterInserts:
         assert fake_screensaver.lock_calls == 1
 
         tray_app._engine.on_screensaver_locked(True)
-        assert sorted(fake_client.apply_policy_calls) == sorted(
-            [(1, DeviceTarget.ALLOW, Persistence.UNCHANGED), (2, DeviceTarget.ALLOW, Persistence.UNCHANGED)]
-        )
+        allows = [c for c in fake_client.apply_policy_calls if c[1] is DeviceTarget.ALLOW]
+        assert len(allows) == 1, "only one device may be armed behind a lock"
+        assert len(tray_app._engine._screensaver_pending_devices) == 1
 
 
 class TestUnlockQueueCap:
@@ -1438,6 +1509,7 @@ class TestLockedHidAllowsAreRevokedAtUnlock:
 
         assert fake_client.persist_rule_calls == [(1, DeviceTarget.BLOCK, device.raw_rule)]
         assert key not in tray_app._engine._quarantined
+        assert key in tray_app._engine._denied_identities
 
     def test_escape_does_not_close_the_warning(self, tray_app, fake_client, fake_screensaver) -> None:
         device = self._insert_while_locked(fake_client, fake_screensaver)
@@ -1517,18 +1589,41 @@ class TestLockedHidAllowsAreRevokedAtUnlock:
 
         assert key in tray_app._engine._quarantined
 
-    def test_a_normal_prompt_is_not_closed_by_the_lock(self, tray_app, fake_client, fake_screensaver) -> None:
+    def test_a_normal_prompt_stays_open_but_loses_allow_on_lock(self, tray_app, fake_client,
+                                                                fake_screensaver) -> None:
         fake_screensaver._active = False
         fake_client.device_presence_changed.emit(
             10, int(PresenceEvent.INSERT), int(DeviceTarget.BLOCK), IR_RULE, {}
         )
         assert 10 in tray_app._open_dialogs
+        dialog = tray_app._open_dialogs[10]
 
         fake_screensaver._active = True
         fake_screensaver.active_changed.emit(True)
 
         assert 10 in tray_app._open_dialogs
-        tray_app._open_dialogs[10].close()
+        assert not dialog._btn_allow_once.isEnabled()
+        assert not dialog._btn_allow_always.isEnabled()
+        assert dialog._btn_block_once.isEnabled()
+
+        fake_screensaver._active = False
+        fake_screensaver.active_changed.emit(False)
+
+        assert dialog._btn_allow_once.isEnabled()
+        dialog.close()
+
+    def test_a_prompt_created_while_locked_has_allow_disabled(self, tray_app, fake_client,
+                                                              fake_screensaver, mocker) -> None:
+        mocker.patch.object(tray_app._tray, "showMessage")
+        fake_screensaver._active = True
+
+        tray_app._show_device_dialog(Device.from_dbus(10, IR_RULE))
+
+        dialog = tray_app._open_dialogs[10]
+        assert not dialog._btn_allow_once.isEnabled()
+        assert not dialog._btn_allow_always.isEnabled()
+        assert dialog._btn_block_once.isEnabled()
+        dialog.close()
 
 
 class TestAutomaticAllowsNeverClearPersistence:
@@ -2458,7 +2553,7 @@ class TestDecisionEngineStateOwnership:
     ENGINE_STATE = (
         "_pending_decisions", "_last_prompted_at", "_hid_pending_devices",
         "_hid_pending_info", "_locked_allows", "_pending_review_cycles",
-        "_quarantined",
+        "_quarantined", "_denied_identities",
         "_ruleset", "_live_devices", "_input_baseline",
         "_screensaver_pending_devices", "_pending_unlock_cycles",
         "_next_unlock_cycle_id", "_permanent_allow_hashes",
@@ -2475,6 +2570,7 @@ class TestDecisionEngineStateOwnership:
         assert engine._locked_allows == {}
         assert engine._pending_review_cycles == {}
         assert engine._quarantined == {}
+        assert engine._denied_identities == set()
         assert engine._ruleset is None
         assert engine._live_devices == {}
         assert engine._input_baseline is None

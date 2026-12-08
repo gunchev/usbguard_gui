@@ -495,12 +495,19 @@ class USBGuardTrayApp:
         """
         for dialog in self._quarantine_dialogs.values():
             dialog.setVisible(not active)
+        # A dialog left open across the lock must not keep a live Allow: an
+        # armed HID device could otherwise click it with nobody present.
+        for dialog in self._open_dialogs.values():
+            dialog.set_allow_enabled(not active)
 
     def _open_device_dialog(self, device: Device, *, timeout: int = DEFAULT_TIMEOUT) -> None:
         """Create, register and show one action dialog."""
         identity = dialog_identity(device)
         dialog = DeviceActionDialog(device, client=self._client, screensaver=self._screensaver,
                                     settings=self._settings, timeout=timeout)
+        # Creation is not a lock transition, so the app slot that disables
+        # Allow while locked never fires for a prompt opened behind it.
+        dialog.set_allow_enabled(not self._screensaver.active)
         self._open_dialogs[device.number] = dialog
         self._open_dialog_identities[identity] = device.number
 

@@ -44,6 +44,18 @@ PROMPT_TIMEOUT = 30
 # input exists, so there is no reason to hold the screen for long.
 CONFIRM_PROMPT_TIMEOUT = 16
 
+# USBGuard rule ids that are not real stored rules.  The D-Bus value is
+# unsigned, but pyqtSignal(int) is a signed 32-bit int, so they arrive as -1
+# and -2; mask before comparing so either representation is recognised.
+TEMPORARY_RULE_ID = 0xFFFFFFFF
+IMPLICIT_RULE_ID = 0xFFFFFFFE
+
+
+def is_permanent_rule_id(rule_id: int) -> bool:
+    """Whether `rule_id` names a real stored rule rather than a daemon sentinel."""
+    unsigned = rule_id & 0xFFFFFFFF
+    return unsigned not in (0, TEMPORARY_RULE_ID, IMPLICIT_RULE_ID)
+
 
 @dataclass(frozen=True)
 class _LockedAllow:
@@ -153,6 +165,10 @@ class DecisionEngine(QObject):
         # HID devices temporarily allowed while the screen was locked, keyed by
         # identity.  Unlock revokes them before offering any review.
         self._locked_allows: dict[str, _LockedAllow] = {}
+        # Identities the app itself permanently denied this session.  The
+        # ruleset snapshot lags a durable write, so without this a device the
+        # user just blocked could still take the automatic behind-lock allow.
+        self._denied_identities: set[QuarantineKey] = set()
         # Revoked HID allows waiting for the owner, keyed port-agnostically.
         self._quarantined: dict[QuarantineKey, QuarantineEntry] = {}
         # Outstanding screensaver-unlock cycles, keyed by the request id of the
@@ -325,18 +341,20 @@ class DecisionEngine(QObject):
             self._hid_pending_devices = set()
             inventory = read_input_inventory()
             by_number = {d.number: d for d in devices}
+            armed = bool(self._locked_allows)
             for device_number in pending_ids:
                 device = by_number.get(device_number)
                 if device is None:
                     continue
-                if not self._armed_device_may_be_only_keyboard(device, inventory):
-                    log.info("HID device %d no longer looks like the only keyboard -- deferring it",
+                if armed or not self._armed_device_may_be_only_keyboard(device, inventory):
+                    log.info("HID device %d is not the first possible only-keyboard -- deferring it",
                              device_number)
                     self._screensaver_pending_devices.add(device_number)
                     continue
                 self._client.apply_device_policy(device_number, DeviceTarget.ALLOW,
                                                  persistence=Persistence.UNCHANGED)
                 self._remember_auto_allow(device, unverified=inventory is None)
+                armed = True
 
     def cancel_pending_device(self, device_id: int) -> None:
         """Invalidate deferred work and outstanding snapshots for one incarnation."""
@@ -389,6 +407,8 @@ class DecisionEngine(QObject):
         persistence = Persistence.ALWAYS if always else Persistence.UNCHANGED
         self._client.apply_device_policy(entry.number, DeviceTarget.ALLOW, persistence,
                                          entry.raw_rule if always else None)
+        if always:
+            self._denied_identities.discard(key)
         self._resolve_quarantine(key)
 
     def block_quarantined(self, key: QuarantineKey) -> None:
@@ -407,6 +427,7 @@ class DecisionEngine(QObject):
             return
         self._client.persist_rule(entry.number, DeviceTarget.BLOCK,
                                   entry.raw_rule or self._synthesized_quarantine_rule(entry))
+        self._denied_identities.add(key)
         self._resolve_quarantine(key)
 
     @staticmethod
@@ -660,15 +681,17 @@ class DecisionEngine(QObject):
 
         pending_ids = list(self._hid_pending_devices)
         self._hid_pending_devices = set()
+        armed = bool(self._locked_allows)
         for device_number in pending_ids:
             device = self._hid_pending_info.pop(device_number, None)
-            if device is not None and not self._armed_device_may_be_only_keyboard(device,
-                                                                                  self._input_baseline):
-                log.info("HID device %d no longer looks like the only keyboard -- deferring it",
+            if armed or (device is not None
+                         and not self._armed_device_may_be_only_keyboard(device, self._input_baseline)):
+                log.info("HID device %d is not the first possible only-keyboard -- deferring it",
                          device_number)
                 self._screensaver_pending_devices.add(device_number)
                 continue
             self._client.apply_device_policy(device_number, DeviceTarget.ALLOW, persistence=Persistence.UNCHANGED)
+            armed = True
             if device is not None:
                 identity = dialog_identity(device)
                 self._locked_allows[identity] = _LockedAllow(
@@ -748,6 +771,8 @@ class DecisionEngine(QObject):
         the reason, and the unlock quarantine still revokes whatever it lets
         through.
         """
+        if quarantine_key(device) in self._denied_identities:
+            return True
         if self._ruleset is None:
             return False
         for _, rule_str in self._ruleset:
@@ -841,6 +866,14 @@ class DecisionEngine(QObject):
         self._pending_decisions.pop(identity, None)
         # A fresh owner decision supersedes any pending post-unlock review.
         self._locked_allows.pop(identity, None)
+        if persistence is Persistence.ALWAYS:
+            # Keep the suppression view current without waiting for a ruleset
+            # refresh: the snapshot lags every durable write.
+            key = quarantine_key(device)
+            if target is DeviceTarget.BLOCK:
+                self._denied_identities.add(key)
+            elif target is DeviceTarget.ALLOW:
+                self._denied_identities.discard(key)
         if target is DeviceTarget.ALLOW:
             # The user wanted this device usable, not quietly blocked on return.
             # Clear at dispatch too: an unsuccessful apply or durable write must
@@ -876,9 +909,10 @@ class DecisionEngine(QObject):
         # Seed the permanent-allow cache so future re-insertions skip
         # HID treatment.  A permanent allow also settles any pending
         # post-unlock review: the device is meant to stay.
-        if rule_id > 0 and device.hash:
+        if is_permanent_rule_id(rule_id) and device.hash:
             self._permanent_allow_hashes.add(device.hash)
             self._locked_allows.pop(dialog_identity(device), None)
+            self._denied_identities.discard(quarantine_key(device))
 
     def on_device_inserted(self, device: Device, target: int) -> None:
         """React to a new insertion: replay held decisions, run the HID
@@ -949,9 +983,9 @@ class DecisionEngine(QObject):
         if hid_special_treatment:
             if self._screensaver.active:
                 inventory = read_input_inventory()
-                if not self._armed_device_may_be_only_keyboard(device, inventory):
-                    log.info("HID device %d inserted while locked, but another keyboard is live -- "
-                             "deferring it to the unlock prompt", device.number)
+                if self._locked_allows or not self._armed_device_may_be_only_keyboard(device, inventory):
+                    log.info("HID device %d inserted while locked, but another keyboard is live or "
+                             "one is already armed -- deferring it to the unlock prompt", device.number)
                 else:
                     log.info(
                         "HID device %d inserted while screen locked, allowing temporarily so it can unlock",

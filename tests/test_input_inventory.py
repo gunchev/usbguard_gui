@@ -28,11 +28,20 @@ def _node(root: Path, number: int, *, name: str, bus: int = 0x0003, keys: str = 
     return node
 
 
-# Bitmaps are printed high word first.  These helpers spell the bits the
-# classification reads: KEY_A (30), BTN_LEFT (272), ABS_MT_POSITION_X (53).
-KEY_A = "40000000"
-BTN_LEFT = "10000 0 0 0 0"
-ABS_MT_X = "20000000000000"
+# Bitmaps are printed high word first; build them from bit numbers so the
+# tests do not have to spell that encoding by hand.
+def _bitmap(*bits: int) -> str:
+    words = [0] * (max(bits, default=0) // 64 + 1)
+    for bit in bits:
+        words[len(words) - 1 - bit // 64] |= 1 << (bit % 64)
+    return " ".join(f"{word:x}" for word in words)
+
+
+KEY_A = _bitmap(30)
+BTN_LEFT = _bitmap(0x110)
+BTN_TOUCH = _bitmap(0x14A)
+ABS_X = _bitmap(0x00)
+ABS_MT_X = _bitmap(0x35)
 
 
 class TestReadInputInventory:
@@ -59,7 +68,7 @@ class TestReadInputInventory:
 
     def test_a_touchpad_is_a_pointer_but_not_a_touchscreen(self, tmp_path: Path) -> None:
         root = tmp_path / "input"
-        _node(root, 7, name="Touchpad", keys=BTN_LEFT, abs_bits="3", props="1")
+        _node(root, 7, name="Touchpad", keys=_bitmap(0x110, 0x14A), abs_bits=ABS_X, props=_bitmap(0))
 
         nodes = read_input_inventory(root)
 
@@ -68,9 +77,19 @@ class TestReadInputInventory:
         assert nodes[0].can_click
         assert not nodes[0].is_touchscreen, "a touchpad must not un-exempt like a touchscreen"
 
+    def test_a_single_touch_panel_is_touchscreen_like(self, tmp_path: Path) -> None:
+        """An older panel may report BTN_TOUCH + ABS_X without any prop bits."""
+        root = tmp_path / "input"
+        _node(root, 9, name="Single Touch", keys=BTN_TOUCH, abs_bits=ABS_X)
+
+        nodes = read_input_inventory(root)
+
+        assert nodes is not None
+        assert nodes[0].is_touchscreen
+
     def test_a_touchscreen_is_direct_and_multitouch(self, tmp_path: Path) -> None:
         root = tmp_path / "input"
-        _node(root, 8, name="Touchscreen", abs_bits=ABS_MT_X, props="2")
+        _node(root, 8, name="Touchscreen", abs_bits=ABS_MT_X, props=_bitmap(1))
 
         nodes = read_input_inventory(root)
 
@@ -80,8 +99,7 @@ class TestReadInputInventory:
 
     def test_a_power_button_is_not_input(self, tmp_path: Path) -> None:
         root = tmp_path / "input"
-        # KEY_POWER (116): word 1, bit 52 -> words[0] = 1 << 52.
-        _node(root, 1, name="Power Button", bus=0x0019, keys="10000000000000 0")
+        _node(root, 1, name="Power Button", bus=0x0019, keys=_bitmap(116))
 
         nodes = read_input_inventory(root)
 

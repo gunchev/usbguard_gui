@@ -162,10 +162,12 @@ suppression; arm + quarantine catches it.
 ### 3.6 Manual allows (finding 7)
 
 Manual HID allows are not lock-gated: `block_reason` reports daemon connectivity only, and
-the dialog's Allow is enabled whenever the daemon is connected. The lock-unavailable notice
-explains that HID devices prompt instead of being auto-allowed. What the lock gates is the
-*automatic* flow (`_hid_lock_flow_applies`, `lock_for_pending_hid`) and held allows — those
-never authorize a HID device outside a working lock.
+the dialog's Allow is enabled whenever the daemon is connected and the screen is not locked.
+While the screen is locked an already-open dialog's Allow is disabled, so a device behind the
+lock cannot click it; that is not a refusal based on the locker being unavailable. The
+lock-unavailable notice explains that HID devices prompt instead of being auto-allowed. What
+the lock gates is the *automatic* flow (`_hid_lock_flow_applies`, `lock_for_pending_hid`) and
+held allows — those never authorize a HID device outside a working lock.
 
 ### 3.7 PAM scope
 
