@@ -1,3 +1,18 @@
+## 0.13.0 — 2026-12-08
+
+### Changes since v0.12.1
+
+- 5404093 fix: close the worthwhile HID quarantine Low findings
+- 4fde2c2 fix: close the HID quarantine review findings
+- 1868609 docs: record the HID quarantine as implemented
+- 3e35ce7 feat: quarantine revoked HID allows behind a persistent warning
+- c9ff058 feat: arm only a possible only-keyboard and exempt only a proven one
+- dc29bfc feat: track live inputs and the lock-time baseline
+- e1ac8f2 fix: keep the last-known ruleset and suppress HID auto-allow on a deny rule
+- 1c219e7 fix: stop lock-gating manual HID allows
+- 6480f51 docs: design the HID unlock quarantine and restate the HID contract
+- f2355c6 docs: remove the superseded HID review
+
 ## 0.12.1 — 2026-12-07
 
 ### Changes since v0.12.0
