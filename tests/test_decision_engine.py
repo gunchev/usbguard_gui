@@ -12,7 +12,7 @@ from conftest import IR_RULE, KEYBOARD_RULE
 from fakes import _FakeScreensaver, _FakeSettings
 
 from usbguard_gui.app import USBGuardTrayApp
-from usbguard_gui.decision import CONFIRM_PROMPT_TIMEOUT, MAX_PENDING_DECISIONS, dialog_identity, \
+from usbguard_gui.decision import CONFIRM_PROMPT_TIMEOUT, MAX_PENDING_DECISIONS, QuarantineEntry, dialog_identity, \
     is_permanent_rule_id, quarantine_key
 from usbguard_gui.device import Device, DeviceTarget, Persistence, PresenceEvent
 from usbguard_gui.device_dialog import DeviceActionDialog
@@ -758,7 +758,9 @@ class TestArmingAndExemption:
             baseline=[], arming=[], unlock=[self._input("1-1"), self._input(None, keyboard=False, touchscreen=True)],
         )
 
-        assert [d.number for d in self._resolve(tray_app, fake_client, device)] == [1]
+        entries = self._resolve(tray_app, fake_client, device)
+        assert [e.number for e in entries] == [1]
+        assert entries[0].compromised is False, "another keyboard is not evidence the password leaked"
 
     def test_an_unverified_arming_cycle_denies_the_exemption(self, tray_app, fake_client,
                                                              fake_screensaver, mocker) -> None:
@@ -767,7 +769,77 @@ class TestArmingAndExemption:
             baseline=[], unlock=[self._input("1-1")], arming_fails=True,
         )
 
-        assert [d.number for d in self._resolve(tray_app, fake_client, device)] == [1]
+        entries = self._resolve(tray_app, fake_client, device)
+        assert [e.number for e in entries] == [1]
+        assert entries[0].compromised is True, "an unverified cycle must warn about the password"
+
+    def test_exemption_resolves_an_older_quarantine_entry(self, tray_app, fake_client,
+                                                          fake_screensaver, mocker) -> None:
+        device = self._arm_while_locked(
+            tray_app, fake_client, fake_screensaver, mocker,
+            baseline=[], arming=[], unlock=[self._input("1-1")],
+        )
+        engine = tray_app._engine
+        key = quarantine_key(device)
+        engine._quarantined[key] = QuarantineEntry(
+            key=key, number=1, name="Old", device_id="1234:abcd", port="1-1",
+            parent_hash="", raw_rule=device.raw_rule,
+        )
+        closed: list = []
+        engine.quarantine_closed.connect(closed.append)
+
+        assert self._resolve(tray_app, fake_client, device) == []
+
+        assert key not in engine._quarantined
+        assert closed == [key]
+
+    def test_disabling_treatment_prompts_a_pending_hid(self, tray_app, fake_client,
+                                                       fake_screensaver) -> None:
+        fake_screensaver._active = False
+        fake_client.device_presence_changed.emit(
+            1, int(PresenceEvent.INSERT), int(DeviceTarget.BLOCK), _make_hid_device(1).raw_rule, {}
+        )
+        assert tray_app._engine._hid_pending_devices == {1}
+        tray_app._hid_lock_timer.stop()
+
+        tray_app._on_disable_hid_toggled(True)
+
+        assert tray_app._engine._hid_pending_devices == set()
+        assert 1 in tray_app._open_dialogs, "the pending device is prompted, not allowed behind a lock"
+        tray_app._open_dialogs[1].close()
+
+    def test_availability_loss_before_lock_defers_pending_hid(self, tray_app, fake_client,
+                                                              fake_screensaver) -> None:
+        fake_screensaver._active = False
+        fake_client.device_presence_changed.emit(
+            1, int(PresenceEvent.INSERT), int(DeviceTarget.BLOCK), _make_hid_device(1).raw_rule, {}
+        )
+        tray_app._hid_lock_timer.stop()
+        fake_screensaver._connected = False
+        fake_screensaver.connection_changed.emit(False)
+
+        fake_screensaver._active = True
+        fake_screensaver.active_changed.emit(True)
+
+        assert fake_client.apply_policy_calls == []
+        assert 1 in tray_app._engine._screensaver_pending_devices
+
+    def test_the_quarantine_map_is_capped(self, tray_app, mocker) -> None:
+        mocker.patch("usbguard_gui.decision.MAX_QUARANTINED", 2)
+        engine = tray_app._engine
+        closed: list = []
+        engine.quarantine_closed.connect(closed.append)
+
+        for number in (1, 2, 3):
+            rule = _make_hid_device(number).raw_rule.replace('hash "abc123"', f'hash "h{number}"')
+            engine._quarantine(Device.from_dbus(number, rule))
+
+        assert len(engine._quarantined) == 2
+        assert closed == [quarantine_key(Device.from_dbus(
+            1, _make_hid_device(1).raw_rule.replace('hash "abc123"', 'hash "h1"')))]
+
+        for key in list(engine._quarantined):
+            engine._resolve_quarantine(key)
 
 
 class TestRuleMatchSuppression:
@@ -861,28 +933,8 @@ class TestRuleMatchSuppression:
         assert tray_app._engine._hid_flow_suppressed_by_rule(device) is False
 
 
-class TestLiveDeviceMapAndInputBaseline:
-    """Slice 3: the engine tracks present devices and snapshots inputs at lock."""
-
-    def test_insert_update_remove_keep_the_map_current(self, tray_app, fake_client, fake_screensaver) -> None:
-        fake_screensaver._active = False
-        device = _make_hid_device(1)
-        fake_client.device_presence_changed.emit(
-            1, int(PresenceEvent.INSERT), int(DeviceTarget.BLOCK), device.raw_rule, {}
-        )
-        assert tray_app._engine._live_devices[1].raw_rule == device.raw_rule
-        tray_app._hid_lock_timer.stop()
-
-        updated = device.raw_rule.replace('name "Test Keyboard"', 'name "Renamed Keyboard"')
-        fake_client.device_presence_changed.emit(
-            1, int(PresenceEvent.UPDATE), int(DeviceTarget.BLOCK), updated, {}
-        )
-        assert tray_app._engine._live_devices[1].name == "Renamed Keyboard"
-
-        fake_client.device_presence_changed.emit(
-            1, int(PresenceEvent.REMOVE), int(DeviceTarget.BLOCK), updated, {}
-        )
-        assert tray_app._engine._live_devices == {}
+class TestInputBaseline:
+    """Slice 3: the engine snapshots kernel inputs when the screen locks."""
 
     def test_lock_snapshots_the_input_baseline_before_any_allow(self, tray_app, fake_screensaver, mocker) -> None:
         baseline = [InputNode("input0", "AT keyboard", 0x11, None, True, False, False)]
@@ -2554,7 +2606,7 @@ class TestDecisionEngineStateOwnership:
         "_pending_decisions", "_last_prompted_at", "_hid_pending_devices",
         "_hid_pending_info", "_locked_allows", "_pending_review_cycles",
         "_quarantined", "_denied_identities",
-        "_ruleset", "_live_devices", "_input_baseline",
+        "_ruleset", "_input_baseline",
         "_screensaver_pending_devices", "_pending_unlock_cycles",
         "_next_unlock_cycle_id", "_permanent_allow_hashes",
         "_lock_available", "_lock_state_confirmed",
@@ -2572,7 +2624,6 @@ class TestDecisionEngineStateOwnership:
         assert engine._quarantined == {}
         assert engine._denied_identities == set()
         assert engine._ruleset is None
-        assert engine._live_devices == {}
         assert engine._input_baseline is None
         assert engine._screensaver_pending_devices == set()
         assert engine._pending_unlock_cycles == {}

@@ -92,27 +92,13 @@
 
 ### HID quarantine review follow-ups (Low)
 
-- [ ] **L6: "treat it as compromised" copy.** The quarantine warning after a baseline shrink or
-      an unverified cycle must say the password may have gone to the device
-      (`docs/HID-QUARANTINE.md` §3.4). `_UnlockReview` carries the data; the dialog has one
-      generic text today.
-- [ ] **L7: resolve the quarantine entry on exemption.** An exempted device keeps a stale
-      `present=False` entry, so its warning says "unplugged" while the device is in use and
-      **Block Always** would block it. Drop the entry when `_may_exempt` succeeds.
-- [ ] **L8: re-check treatment and lock availability on the lock allow paths.**
-      `on_screensaver_locked()` and the safety net can still auto-allow a pending device after
-      HID treatment was disabled or the lock became unavailable. Re-ask the predicate (or clear
-      the pending set on `on_hid_treatment_changed(False)`).
-- [ ] **L9: cap the quarantine map.** `_quarantined` is unbounded and each entry owns an
-      always-on-top window; a device re-enumerating with a new identity each cycle accumulates
-      stuck warnings. Cap by count, or merge entries sharing port/id.
 - [ ] **L10: serialize the revoke with its confirmation fetch.** `apply_device_policy` and
       `fetch_devices` are independent scheduled tasks; if the snapshot precedes the block the
       review is stuck in retry with no UI. Chain the fetch after the apply.
-- [ ] **L11: remove or use `_live_devices`, and never allow without a record.**
-      `_live_devices` is write-only. `on_screensaver_locked()` allows with no
+- [ ] **L11: never allow without a record.** `on_screensaver_locked()` allows with no
       `_locked_allows` record when `_hid_pending_info` lacks the id (unreachable today, but
-      exercised by state injection); record or refuse instead.
+      exercised by state injection); record or refuse instead. The write-only `_live_devices`
+      map was removed 2026-12-08.
 - [ ] **L12: gate the device list while the screen is locked.** `DeviceListWindow` has no
       `active_changed` handling, so its Allow actions stay live behind a lock. The window is
       normally covered by the locker, but it is the same Allow surface M5 closed for dialogs;
@@ -121,31 +107,6 @@
 
 ## 1.0
 
-- [ ] **HID quarantine review H1 (High): a runtime permanent Block must suppress the HID flow.**
-      `_ruleset` is refreshed only on connect / device-list refresh, so after the app writes a
-      permanent block the next insertion still takes the automatic behind-lock allow and can be
-      exempted at unlock. Keep a session-local denied-identity set updated by every durable
-      block/allow (or refresh the ruleset after the write), check it in
-      `_hid_flow_suppressed_by_rule`, and add a regression test that a block written through
-      the UI suppresses the next insert without a reconnect.
-- [ ] **HID quarantine review M2 (Medium): at most one armed device per lock cycle.**
-      `on_screensaver_locked()` checks the baseline only, so every pending HID device is armed
-      (and the insert-while-locked path can arm a second inside the usbhid bind window). The
-      design's §6.9 bound is what keeps the unlock-edge burst to one device. Arm only the first
-      pending id per cycle (or re-read the inventory before each successor).
-- [ ] **HID quarantine review M3 (Medium): broaden touchscreen classification.**
-      `is_touchscreen` needs `INPUT_PROP_DIRECT` *and* `ABS_MT_POSITION_X`; a single-touch panel
-      reporting only `BTN_TOUCH` + `ABS_X/Y` is invisible, so its on-screen keyboard could carry
-      the password and the exemption would fire. Treat `BTN_TOUCH` + `ABS_X/Y` as
-      touchscreen-like (touchpads do not set `BTN_TOUCH`), with a fixture.
-- [ ] **HID quarantine review M4 (Medium): stop trusting the 32-bit signed sentinel.**
-      `on_device_allowed()` treats `rule_id > 0` as permanent, while a temporary allow is
-      `UINT32_MAX` and only survives as `-1` through `pyqtSignal(int)`. Compare against explicit
-      sentinels and pin the tests to `0xFFFFFFFF`/`-1` instead of `0`.
-- [ ] **HID quarantine review M5 (Medium): no Allow-capable dialog across a lock.**
-      A normal action dialog stays open and clickable when the screen locks; an armed HID device
-      can emulate a mouse and click **Allow Always** for another device. Close action dialogs on
-      lock, or disable their Allow buttons until unlock (as quarantine windows are hidden).
 - [ ] **Startup race on the permanent-allow cache** (`docs/REVIEW-2026-11-15.md` finding 5).
       The cache is empty until the first `list_rules` answer lands, so a device that arrives
       first is treated as unknown; it also ignores rule order, is wiped when a rules read fails,

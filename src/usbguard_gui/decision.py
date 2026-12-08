@@ -38,6 +38,11 @@ MAX_PENDING_UNLOCK_CYCLES = 32
 # that nobody asked for.
 MAX_PENDING_DECISIONS = 32
 
+# Cap on quarantine warnings.  A dropped warning leaves the device blocked --
+# only the prompt is lost -- so a device that re-enumerates with a new identity
+# each cycle cannot grow always-on-top windows for the life of the process.
+MAX_QUARANTINED = 32
+
 # Seconds an ordinary device prompt waits for an absent owner.
 PROMPT_TIMEOUT = 30
 # Seconds the "you are at the machine" confirm prompt waits: another live
@@ -107,6 +112,9 @@ class QuarantineEntry:
     parent_hash: str
     raw_rule: str
     present: bool = True
+    #: The password may have been typed into this device (baseline shrink or an
+    #: unverified cycle), so the warning must say to treat it as compromised.
+    compromised: bool = False
 
 
 def dialog_identity(device: Device) -> str:
@@ -190,9 +198,6 @@ class DecisionEngine(QObject):
         # successful read.  It is security state: a permanent deny rule above
         # a device suppresses the automatic HID flow.
         self._ruleset: list[tuple[int, str]] | None = None
-        # Currently present USB devices, kept from INSERT/UPDATE/REMOVE.  The
-        # quarantine needs the current incarnation (port, rule) after a replug.
-        self._live_devices: dict[int, Device] = {}
         # Kernel input inventory captured at the top of the lock, before any
         # behind-the-lock allow.  None means the lock-time enumeration failed.
         self._input_baseline: list[InputNode] | None = None
@@ -337,6 +342,9 @@ class DecisionEngine(QObject):
             log.debug("list_devices failed transiently — HID safety net unchanged")
             return
         if self._hid_pending_devices and self._screensaver.active:
+            if self._settings.disable_hid_treatment() or not lock_gate_open(self._lock_available):
+                self._defer_pending_hid(prompt_now=False)
+                return
             pending_ids = self._hid_pending_devices
             self._hid_pending_devices = set()
             inventory = read_input_inventory()
@@ -380,7 +388,6 @@ class DecisionEngine(QObject):
         not outlive it and later revoke a different device that reuses the
         daemon id.
         """
-        self._live_devices.pop(device.number, None)
         self._hid_pending_info.pop(device.number, None)
         for identity, record in list(self._locked_allows.items()):
             if record.number == device.number:
@@ -390,10 +397,6 @@ class DecisionEngine(QObject):
             entry.present = False
             entry.number = device.number
             self.quarantine_updated.emit(entry)
-
-    def on_device_updated(self, device: Device) -> None:
-        """Track the current rule for a present device (USBGuard UPDATE)."""
-        self._live_devices[device.number] = device
 
     def keep_quarantined(self, key: QuarantineKey, *, always: bool = False) -> None:
         """The owner recognises a quarantined device: restore it.
@@ -441,7 +444,7 @@ class DecisionEngine(QObject):
         if self._quarantined.pop(key, None) is not None:
             self.quarantine_closed.emit(key)
 
-    def _quarantine(self, device: Device) -> None:
+    def _quarantine(self, device: Device, *, compromised: bool = False) -> None:
         """Put a revoked device in front of the owner until they decide."""
         key = quarantine_key(device)
         entry = QuarantineEntry(
@@ -452,6 +455,7 @@ class DecisionEngine(QObject):
             port=device.via_port,
             parent_hash=device.parent_hash,
             raw_rule=device.raw_rule,
+            compromised=compromised,
         )
         existing = self._quarantined.get(key)
         self._quarantined[key] = entry
@@ -459,6 +463,12 @@ class DecisionEngine(QObject):
             self.quarantine_opened.emit(entry)
         else:
             self.quarantine_updated.emit(entry)
+        while len(self._quarantined) > MAX_QUARANTINED:
+            oldest = next(iter(self._quarantined))
+            dropped = self._quarantined.pop(oldest)
+            log.warning("Quarantine full (%d) -- dropping the oldest warning for %s; "
+                        "the device stays blocked", MAX_QUARANTINED, dropped.name or dropped.device_id)
+            self.quarantine_closed.emit(oldest)
 
     def _handle_quarantine_replug(self, device: Device) -> bool:
         """A quarantined device came back while unlocked: re-allow it.
@@ -500,6 +510,23 @@ class DecisionEngine(QObject):
             log.warning("HID lock timer fired but screen locking is unavailable — devices stay blocked")
             return
         self._screensaver.lock()
+
+    def _defer_pending_hid(self, *, prompt_now: bool) -> None:
+        """Move queued HID allows out of the automatic flow.
+
+        Used when the flow stops applying between insertion and lock (treatment
+        disabled, locking unavailable).  A locked screen defers to the unlock
+        summary; an unlocked one can prompt at once.
+        """
+        pending = list(self._hid_pending_devices)
+        devices = {number: self._hid_pending_info.get(number) for number in pending}
+        self._hid_pending_devices = set()
+        self._hid_pending_info.clear()
+        for number in pending:
+            if self._screensaver.active:
+                self._screensaver_pending_devices.add(number)
+            elif prompt_now and devices[number] is not None:
+                self.show_dialog.emit(devices[number], PROMPT_TIMEOUT)
 
     def _remember_auto_allow(self, device: Device, *, unverified: bool) -> None:
         """Remember a temporary HID allow made behind the lock.
@@ -544,6 +571,17 @@ class DecisionEngine(QObject):
         return not (self._other_live_keyboard(device, inventory)
                     or self._other_live_keyboard(device, self._input_baseline))
 
+    def _baseline_shrank(self, review: _UnlockReview) -> bool:
+        """Whether a keyboard known at lock is gone, or that cannot be checked.
+
+        Unknown is treated as a shrink: the exemption must fail closed.
+        """
+        if review.baseline is None or review.inventory is None:
+            return True
+        baseline = {self._input_key(n) for n in review.baseline if n.is_keyboard}
+        current = {self._input_key(n) for n in review.inventory if n.is_keyboard}
+        return not baseline <= current
+
     def _may_exempt(self, record: _LockedAllow, review: _UnlockReview) -> bool:
         """Did this armed device provably carry the unlock password?
 
@@ -552,15 +590,12 @@ class DecisionEngine(QObject):
         keyboard vanished, and no touchscreen (an on-screen keyboard can type
         the password too).
         """
-        if record.unverified or review.inventory is None or review.baseline is None:
+        if record.unverified or self._baseline_shrank(review):
             return False
+        assert review.inventory is not None
         port = record.via_port or None
         keyboards = [n for n in review.inventory if n.is_keyboard]
         if not keyboards or any(n.usb_port != port for n in keyboards):
-            return False
-        baseline = {self._input_key(n) for n in review.baseline if n.is_keyboard}
-        current = {self._input_key(n) for n in review.inventory if n.is_keyboard}
-        if not baseline <= current:
             return False
         return not any(n.is_touchscreen for n in review.inventory)
 
@@ -655,9 +690,13 @@ class DecisionEngine(QObject):
                          identity)
                 self._client.apply_device_policy(device.number, DeviceTarget.ALLOW,
                                                  persistence=Persistence.UNCHANGED)
+                # An older warning for the same identity is now wrong: the
+                # device is in use and must not offer Block Always as if it
+                # were unplugged.
+                self._resolve_quarantine(quarantine_key(device))
                 continue
             self._locked_allows.pop(identity, None)
-            self._quarantine(device)
+            self._quarantine(device, compromised=record.unverified or self._baseline_shrank(review))
 
     def on_screensaver_unlocked(self, active: bool) -> None:
         """Screen unlocked: revoke HID auto-allows first, then collect the
@@ -676,6 +715,11 @@ class DecisionEngine(QObject):
         # Before any behind-the-lock allow: the union of this baseline and the
         # live inventory is what arming and the unlock exemption trust.
         self._input_baseline = read_input_inventory()
+        if self._settings.disable_hid_treatment() or not lock_gate_open(self._lock_available):
+            log.info("HID treatment no longer applies at lock -- leaving pending devices for the "
+                     "unlock prompt")
+            self._defer_pending_hid(prompt_now=False)
+            return
         if not self._hid_pending_devices:
             return
 
@@ -738,15 +782,18 @@ class DecisionEngine(QObject):
         )
 
     def on_hid_treatment_changed(self, enabled: bool) -> None:
-        """Re-arm the outage notice when the treatment comes back on.
+        """React to the special HID treatment being switched.
 
-        While the treatment is off, lock-availability changes are log-only, so
-        an outage that began then was never announced.  Turning the treatment
-        on arms the gate at once; without saying so the user meets a greyed-out
-        Allow with no explanation.  Only a confirmed outage is announced: an
-        unconfirmed state gets its notice from the first report anyway.
+        Turning it off releases anything queued for the automatic flow: a
+        pending keyboard is prompted (or deferred to unlock) instead of being
+        allowed behind the next lock.  Turning it on during a confirmed lock
+        outage announces it, since availability changes were log-only while
+        the treatment was off.
         """
-        if enabled and self._lock_state_confirmed and not lock_gate_open(self._lock_available):
+        if not enabled:
+            self._defer_pending_hid(prompt_now=True)
+            return
+        if self._lock_state_confirmed and not lock_gate_open(self._lock_available):
             self._notify_lock_unavailable()
 
     def _hid_lock_flow_applies(self, device: Device) -> bool:
@@ -923,7 +970,6 @@ class DecisionEngine(QObject):
         """
         # Synchronize retained dialogs even when this insertion will not
         # prompt (already allowed, HID lock flow, or screensaver deferral).
-        self._live_devices[device.number] = device
         self.dialog_retarget.emit(device)
 
         # Before anything else: a decision the user already made about this

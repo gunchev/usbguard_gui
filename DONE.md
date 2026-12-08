@@ -132,6 +132,15 @@ by `docs/REVIEW-2026-11-15.md` and removed; they are in git history
       inventory + baseline), `c9ff058` (arming/exemption) and `3e35ce7` (quarantine +
       persistent warning). `make check` green at 704 passed.)*
 
+- [x] **HID quarantine review follow-ups** (2026-12-08, `hid-quarantine`). Closed H1 (a
+      runtime permanent Block suppresses the HID flow through a session denial set),
+      M2 (one armed HID device per lock cycle), M3 (single-touch panels count as
+      touchscreens), M4 (explicit unsigned rule-id sentinels), M5 (no Allow-capable
+      dialog across a lock), L6 (compromised-password warning), L7 (exemption clears an
+      older warning), L8 (lock paths re-check treatment and availability), L9 (quarantine
+      cap) and L11a (dead live-device map removed). Still open: L10, L11 (unrecorded
+      allow), L12 (device-list Allow behind a lock).
+
 ## Core refactor (v0.10.0) — GUI / decision-engine separation
 
 Branch: `core_refactor`; the plan was never committed, so its steps are recorded here.
