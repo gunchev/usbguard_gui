@@ -69,7 +69,7 @@ only *live* inputs for free.
 | Insert while unlocked, might be the only input | Notice, 5 s, screen locks, allow behind the lock; armed at insert. |
 | Insert while locked | Auto-allowed only if it might be the only live keyboard (kernel input check, §3.4); otherwise deferred and prompted at unlock. Enumeration failure: arm anyway (anti-lockout outranks verification), mark the cycle unverified. |
 | At unlock | Block armed devices **first**, then: exempt if the device owns the only live keyboard, no baseline keyboard vanished, and the cycle is verified; otherwise the persistent warning. |
-| Quarantine warning | Persistent window, no timeout, no Escape, no default Allow; Keep Once (default) / Keep Always / Block Always; buttons disabled until the block is confirmed; plain text for every device-supplied string; replug recovery with a port-change notice. |
+| Quarantine warning | Persistent window, no timeout, no Escape, no default Allow; Keep Once (default) / Keep Always / Block Always; buttons disabled until the block is confirmed; plain text for every device-supplied string; replug recovery, only with no other live input, with a port-change notice. |
 | Block durability | Rule match: the flow consults the ruleset in rule order before running; a matching permanent block rule suppresses it — the device prompts instead, never silently. Requires the last-known-ruleset behaviour on failed reads (finding 10). |
 | Manual allows | Not lock-gated (finding 7). The invariant is: *no automatic and no held allow of a HID device outside a working lock; a deliberate click is never lock-gated.* |
 | Replug match key | Port-agnostic `(id, serial, hash)`; a tray notice when the returning port differs from the stored one. |
@@ -116,7 +116,7 @@ the last number, name, id, port, parent hash and an `unplugged` flag.
 |---|---|---|---|
 | **Armed** | An auto-allow behind the lock: insert-while-locked (only-keyboard case), the lock-flow allow, or the snapshot safety net | Allowed while the screen is locked | Unlock → **Quarantined** or **exempt**; REMOVE before unlock → drop the entry |
 | **Quarantined** | Unlock, after the block is confirmed, device still present, exemption not applicable | Blocked (`BLOCK/UNCHANGED`) | REMOVE → **Quarantined-absent**; Block click (Always only) → **Resolved (blocked)**; Keep click (Once/Always) → **Resolved (kept)** |
-| **Quarantined-absent** | REMOVE after quarantine | Gone; entry survives | INSERT same identity while unlocked → **Replugged** (allowed, bypassing the five-second lock flow; tray notice if the port differs); INSERT while locked → normal flow, entry stays; Block click → resolved |
+| **Quarantined-absent** | REMOVE after quarantine | Gone; entry survives | INSERT same identity while unlocked, no other live input → **Replugged** (allowed, bypassing the five-second lock flow); the same with another live input → back to **Quarantined**, still blocked, the warning now targets the returned instance; tray notice if the port differs in both cases; INSERT while locked → normal flow, entry stays; Block click → resolved |
 | **Resolved (blocked)** | Block click — always Block Always | Permanent block rule; from Quarantined-absent it is synthesized from the stored identity (no live device number — the durable-write path, not `apply_device_policy`) | — |
 | **Resolved (kept)** | Keep click | Once: `ALLOW/UNCHANGED`, leaves no trace. Always: a permanent allow rule | Once: a later auto-allow → **Armed** again. Always: future insertions arrive already allowed and never arm |
 
@@ -201,8 +201,9 @@ The enumeration trusts the kernel; the kernel trusts only the bus topology.
 - sit **upstream of the victim's device** (a rogue hub, an inline shim) and drop it off the
   bus → the lock-time baseline: a vanished keyboard denies the exemption and arming;
 - present **fake extra keyboards** → fails safe: more warnings, never fewer exemptions;
-- fake a **same-port replug** (self re-enumeration) → the replug recovery accepts it
-  (residual); the persistent warning's Block Always is the remedy;
+- fake a **same-port replug** (self re-enumeration) → it stays blocked while another live
+  input can click the warning; with no other input the replug recovery accepts it
+  (residual, §7);
 - **wait out the unlock edge** and fire a first burst of keystrokes → block-at-unlock
   removes persistent access; the burst window itself is the accepted best-effort residual
   (§7; PAM-lite post-1.0 would close it);
@@ -235,7 +236,9 @@ The enumeration trusts the kernel; the kernel trusts only the bus topology.
    Keep Always (permanent rule; ends dock/KVM re-warn cycles for good), Block Always
    (permanent block; from Quarantined-absent the rule is synthesized from stored identity).
    Buttons stay disabled until the block is confirmed. If the device is the only input at
-   all, unplug and replug — same port or another — and it works; the window says so.
+   all, unplug and replug — same port or another — and it works; the window says so. With
+   another live input the replug is not an answer: only a click on Keep is. An input that is
+   live but unusable (a wireless receiver whose keyboard is dead) has to be unplugged first.
 8. **Permanently blocked keyboard replugged.** The rule match suppresses the flow; it
    prompts like any other device. A recorded Block is never silently overridden behind a
    lock.
@@ -263,8 +266,9 @@ The enumeration trusts the kernel; the kernel trusts only the bus topology.
 6. **Rogue hub masks the user's keyboard.** The baseline catches the disappearance → no
    exemption, warning.
 7. **Identical unit / descriptor clone replugged on another port.** The port-agnostic key
-   inherits the allow; the port-change notice leaves a trace. A same-port clone is
-   indistinguishable under any keying scheme — inherent.
+   inherits the warning, and the allow only when there is no other live input; the
+   port-change notice leaves a trace. A same-port clone is indistinguishable under any
+   keying scheme — inherent.
 8. **App restart during a lock cycle.** Quarantine state is in-memory and lost; an
    allowed-armed HID is indistinguishable from a user Allow Once. Documented residual
    until PAM-lite forces armed-list persistence.
@@ -297,8 +301,10 @@ The enumeration trusts the kernel; the kernel trusts only the bus topology.
 - **App restart** — in-memory quarantine lost (§6.8).
 - **Daemon down at unlock** — the block cannot be applied until reconnect; surfaced, not
   silent.
-- **Same-port clone / self re-enumeration** — the replug recovery accepts it; Block Always
-  is the remedy.
+- **Same-port clone / self re-enumeration with no other live input** — the replug recovery
+  accepts it, because refusing would lock the owner out. A rogue hub that first drops the
+  owner's USB inputs off the bus can create that situation; an internal keyboard or touchpad
+  is out of its reach.
 - **Previously allowed malicious HID, or local code** (A1/A5) — a device allowed before the
   lock, or malware running as the user, is outside this design's boundary entirely.
 

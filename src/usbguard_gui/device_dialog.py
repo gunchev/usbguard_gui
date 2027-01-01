@@ -337,7 +337,8 @@ class QuarantineDialog(QDialog):
         self._btn_keep_always.setEnabled(present)
         self._status.setText(
             "" if present else
-            "The device is unplugged. Plug it back in to keep it, or block it permanently."
+            "The device is unplugged. Plug it back in to choose Keep, or block it permanently. "
+            "If it is your only input, plugging it back in keeps it."
         )
 
     def allow_close(self) -> None:

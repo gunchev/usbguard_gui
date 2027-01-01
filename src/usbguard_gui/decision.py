@@ -481,12 +481,15 @@ class DecisionEngine(QObject):
                         "the device stays blocked", MAX_QUARANTINED, dropped.name or dropped.device_id)
             self.quarantine_closed.emit(oldest)
 
-    def _handle_quarantine_replug(self, device: Device) -> bool:
-        """A quarantined device came back while unlocked: re-allow it.
+    def _handle_quarantine_replug(self, device: Device, target: int) -> bool:
+        """A quarantined device came back while unlocked: re-allow it only when
+        nothing else could click Keep.
 
-        A replug is the design's recovery when the owner has no other input.
-        While the screen is locked it is not confirmation: the normal flow
-        runs and the entry stays for the next unlock.
+        A device can fake a replug by disconnecting itself, so with another
+        live input the return proves nothing: the device stays blocked and its
+        warning follows it.  Without one the replug is the owner's only way to
+        answer.  While the screen is locked it is never confirmation: the
+        normal flow runs and the entry stays for the next unlock.
         """
         key = quarantine_key(device)
         entry = self._quarantined.get(key)
@@ -494,7 +497,6 @@ class DecisionEngine(QObject):
             return False
         if dialog_identity(device) in self._pending_decisions:
             return False
-        log.info("Quarantined HID device %s returned as id %d -- re-allowing", key, device.number)
         if entry.port != (device.via_port or ""):
             self.notify.emit(
                 "HID device returned on another port",
@@ -504,6 +506,19 @@ class DecisionEngine(QObject):
                 NOTIFY_WARNING,
                 10000,
             )
+        # A device the policy already allows needs no answer: fall through and
+        # close the warning, which would otherwise claim it is disabled.
+        if target != int(DeviceTarget.ALLOW) and self._has_other_live_input(device):
+            log.info("Quarantined HID device %s returned as id %d with another live input -- "
+                     "it stays blocked until the owner decides", key, device.number)
+            entry.number = device.number
+            entry.port = device.via_port
+            entry.parent_hash = device.parent_hash
+            entry.raw_rule = device.raw_rule
+            entry.present = True
+            self.quarantine_updated.emit(entry)
+            return True
+        log.info("Quarantined HID device %s returned as id %d -- re-allowing", key, device.number)
         self._client.apply_device_policy(device.number, DeviceTarget.ALLOW, Persistence.UNCHANGED)
         self._resolve_quarantine(key)
         return True
@@ -991,9 +1006,10 @@ class DecisionEngine(QObject):
         if self.apply_pending_decision(device):
             return
 
-        # A quarantined device that returns while unlocked is the design's
-        # replug recovery; a queued decision above still outranks it.
-        if self._handle_quarantine_replug(device):
+        # A quarantined device that returns while unlocked either waits for the
+        # owner's click or is the design's replug recovery; a queued decision
+        # above still outranks it.
+        if self._handle_quarantine_replug(device, target):
             return
 
         # Use the target from the signal directly — more reliable than
