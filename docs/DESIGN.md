@@ -15,7 +15,7 @@ loop — each D-Bus subsystem runs in its own thread with its own loop.
 ```toml
 dependencies = [
     "PyQt6>=6.5",
-    "dbus-fast>=1.0",
+    "dbus-fast>=4.0",
 ]
 ```
 
