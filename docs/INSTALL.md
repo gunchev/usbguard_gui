@@ -2,7 +2,7 @@
 
 ## Requirements
 
-- Python 3.10+
+- Python 3.11+
 - USBGuard daemon running with D-Bus interface enabled
 - A desktop environment with system tray support (KDE Plasma, GNOME, etc.)
 

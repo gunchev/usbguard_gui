@@ -20,7 +20,7 @@ Instructions for agentic coding agents working in this repository.
    functional one.
 2. **`make check` is the gate.** Lint + typecheck + tests pass, or the change is
    not done. CI enforces it: the workflow runs plain `tox`, and `tox.ini` leads
-   its envlist with `lint` and `typecheck` ahead of the `py310`–`py315` test
+   its envlist with `lint` and `typecheck` ahead of the `py311`–`py315` test
    matrix. (Before that split CI ran pytest alone, so lint and typing
    regressions could land on master with the checks still green.)
 3. **Trail before grep** — but build it first. The `.trail/cache/` context graph
@@ -35,7 +35,7 @@ Instructions for agentic coding agents working in this repository.
 
 KDE/Qt system tray GUI for USBGuard — responds to USB device insertions with Allow, Block, or Reject actions.
 
-- **Language**: Python >= 3.10
+- **Language**: Python >= 3.11
 - **UI Framework**: PyQt6
 - **IPC**: D-Bus (via dbus-fast)
 - **Layout**: src-layout (sources in `src/usbguard_gui/`)
@@ -110,7 +110,7 @@ diff exists, so `make check` actually fails on it.
 ### Type Hints
 
 - Required on all public APIs (functions, classes, methods)
-- Use Python 3.10+ syntax (`X | None` over `Optional[X]`)
+- Use Python 3.11+ syntax (`X | None` over `Optional[X]`)
 - Return type annotations: always present on public methods
 
 ### Naming Conventions
