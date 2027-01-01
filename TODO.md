@@ -130,14 +130,14 @@ Open findings of `docs/REVIEW-2026-11-15.md`; the details and the suggested fixe
       (`docs/REVIEW-2026-11-15.md` finding 3). The HID flow allows a keyboard when the screen saver
       reports active. Test KDE Plasma, GNOME, LXQt and XFCE with a grace period, blanking without a
       lock, and a delayed lock.
-- [ ] **Decide when a quarantined device may be re-allowed by a replug.** A quarantined HID device
-      that reconnects while the screen is unlocked is allowed without a click, and its warning
-      closes (`_handle_quarantine_replug()` in `decision.py`). A malicious device can reconnect by
-      itself, and it works even when the warning says the password may have been typed into it.
-      `docs/HID-QUARANTINE.md` accepts this as the recovery for a machine with no other input, but
-      the code does it with another keyboard and mouse connected too.
-      Proposal: re-allow only when `_has_other_live_input()` finds nothing else; otherwise keep the
-      warning open and let the owner click Keep.
+- [x] **Decide when a quarantined device may be re-allowed by a replug.** A quarantined HID device
+      that reconnects while the screen is unlocked was allowed without a click, and its warning
+      closed (`_handle_quarantine_replug()` in `decision.py`). A malicious device can reconnect by
+      itself, and it worked even when the warning said the password may have been typed into it.
+      `docs/HID-QUARANTINE.md` accepted this as the recovery for a machine with no other input, but
+      the code did it with another keyboard and mouse connected too.
+      Decided 2027-01-02: re-allow only when `_has_other_live_input()` finds nothing else; otherwise
+      the device stays blocked, the warning stays open and the owner clicks Keep.
 - [ ] **Allow a keyboard plugged in behind the lock even if an inhibitor is held** (finding 6).
       During a package update, for example, it stays blocked until the unlock it was needed for.
       This changes a contract that a test pins, so it needs a decision first.

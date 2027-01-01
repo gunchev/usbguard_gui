@@ -1653,6 +1653,83 @@ class TestLockedHidAllowsAreRevokedAtUnlock:
         assert key not in tray_app._engine._quarantined
         assert key not in tray_app._quarantine_dialogs
 
+    def _quarantine_then_unplug(self, tray_app, fake_client, fake_screensaver) -> Device:
+        """Leave a quarantined device off the bus, its warning still open."""
+        device = self._insert_while_locked(fake_client, fake_screensaver)
+        cycle_id = self._unlock(fake_client, fake_screensaver)
+        fake_client.list_devices_correlated.emit(cycle_id, [Device.from_dbus(1, device.raw_rule)])
+        assert quarantine_key(device) in tray_app._quarantine_dialogs
+        fake_client.device_presence_changed.emit(
+            1, int(PresenceEvent.REMOVE), int(DeviceTarget.BLOCK), device.raw_rule, {}
+        )
+        return device
+
+    @pytest.mark.parametrize("other", [
+        pytest.param(InputNode("input3", "AT keyboard", 0x11, None, True, False, False), id="keyboard"),
+        pytest.param(InputNode("input4", "USB mouse", 0x03, "2-1", False, True, False), id="mouse"),
+        pytest.param(InputNode("input5", "Panel", 0x18, None, False, False, True), id="touchscreen"),
+    ])
+    def test_replug_with_another_input_needs_a_click(self, tray_app, fake_client, fake_screensaver, mocker,
+                                                     other: InputNode) -> None:
+        """A device can fake a replug by disconnecting itself, so it is no answer
+        while something else can click Keep."""
+        device = self._quarantine_then_unplug(tray_app, fake_client, fake_screensaver)
+        key = quarantine_key(device)
+        dialog = tray_app._quarantine_dialogs[key]
+        calls = len(fake_client.apply_policy_calls)
+        mocker.patch("usbguard_gui.decision.read_input_inventory", return_value=[other])
+        show = mocker.patch.object(tray_app._tray, "showMessage")
+        moved = device.raw_rule.replace('via-port "1-1"', 'via-port "1-2"')
+
+        fake_client.device_presence_changed.emit(
+            2, int(PresenceEvent.INSERT), int(DeviceTarget.BLOCK), moved, {}
+        )
+
+        assert len(fake_client.apply_policy_calls) == calls, "the replug must not allow the device"
+        assert tray_app._quarantine_dialogs[key] is dialog
+        assert tray_app._open_dialogs == {}, "the warning is the prompt; a second one must not open"
+        assert dialog._btn_keep_once.isEnabled()
+        assert dialog._port_label.text() == "1-2"
+        assert show.call_count == 1, "a changed port is still called out"
+
+        # The click lands on the returned instance, and a permanent rule names its port.
+        dialog._btn_keep_always.click()
+
+        assert fake_client.apply_policy_calls[calls:] == [(2, DeviceTarget.ALLOW, Persistence.ALWAYS)]
+        assert fake_client.apply_policy_rules[-1] == moved
+        assert key not in tray_app._quarantine_dialogs
+
+    @pytest.mark.parametrize("inventory", [
+        pytest.param(None, id="inventory-unreadable"),
+        pytest.param([InputNode("input9", "Itself", 0x03, "1-1", True, False, False)], id="only-its-own-port"),
+    ])
+    def test_replug_is_the_recovery_without_another_input(self, tray_app, fake_client, fake_screensaver, mocker,
+                                                          inventory: list[InputNode] | None) -> None:
+        """With nothing to click Keep with, refusing the replug would lock the owner out."""
+        device = self._quarantine_then_unplug(tray_app, fake_client, fake_screensaver)
+        calls = len(fake_client.apply_policy_calls)
+        mocker.patch("usbguard_gui.decision.read_input_inventory", return_value=inventory)
+
+        fake_client.device_presence_changed.emit(
+            2, int(PresenceEvent.INSERT), int(DeviceTarget.BLOCK), device.raw_rule, {}
+        )
+
+        assert fake_client.apply_policy_calls[calls:] == [(2, DeviceTarget.ALLOW, Persistence.UNCHANGED)]
+        assert quarantine_key(device) not in tray_app._quarantine_dialogs
+
+    def test_a_replug_the_policy_already_allows_closes_the_warning(self, tray_app, fake_client, fake_screensaver,
+                                                                   mocker) -> None:
+        """A warning that the device is disabled would be wrong for an allowed one."""
+        device = self._quarantine_then_unplug(tray_app, fake_client, fake_screensaver)
+        mocker.patch("usbguard_gui.decision.read_input_inventory",
+                     return_value=[InputNode("input3", "AT keyboard", 0x11, None, True, False, False)])
+
+        fake_client.device_presence_changed.emit(
+            2, int(PresenceEvent.INSERT), int(DeviceTarget.ALLOW), device.raw_rule.replace("block ", "allow ", 1), {}
+        )
+
+        assert quarantine_key(device) not in tray_app._quarantine_dialogs
+
     def test_replug_while_locked_is_not_confirmation(self, tray_app, fake_client, fake_screensaver) -> None:
         device = self._insert_while_locked(fake_client, fake_screensaver)
         cycle_id = self._unlock(fake_client, fake_screensaver)

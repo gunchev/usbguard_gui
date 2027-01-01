@@ -156,10 +156,15 @@ persistent window — no timeout, no Escape, no default Allow — lists it with 
 **Keep Once** (allowed until unplugged), **Keep Always** (a permanent rule — dock and KVM
 users want this; it ends the warnings for good) and **Block Always** (a permanent block
 rule). If the USBGuard daemon is disconnected when you choose, nothing is applied: a
-notice says so and the window stays open for another try. If the blocked device is your only input at all, unplug it and plug it back in:
-the replug — same port or another — re-allows it, and the window says so. A device
-returning on a different port is called out in a notice, because an identical unit on
-another port is indistinguishable from the original.
+notice says so and the window stays open for another try.
+
+**If the blocked device is your only input**, unplug it and plug it back in: the replug —
+same port or another — re-allows it, and the window says so. With another keyboard, mouse,
+touchpad or touchscreen connected, a replug does not re-allow it: it stays blocked and the
+window waits for your click, because a malicious device can fake a replug by disconnecting
+itself. If that other input does not work, unplug it first. A device returning on a
+different port is called out in a notice, because an identical unit on another port is
+indistinguishable from the original.
 
 **This defence assumes unlocking is done by typing a password.** If your desktop unlocks
 without one (a grace period, blanking without lock, lock-after-delay), the app cannot tell
