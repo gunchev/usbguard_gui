@@ -11,6 +11,7 @@ from PyQt6.QtWidgets import QLabel, QMessageBox
 
 from usbguard_gui.device import Device, DeviceTarget, Persistence
 from usbguard_gui.device_dialog import DeviceActionDialog, QuarantineDialog
+from usbguard_gui.ui_strings import DAEMON_NOT_CONNECTED_WARNING
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -18,6 +19,11 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 def _dialog(*args, settings=None, **kwargs) -> DeviceActionDialog:
     """Build a dialog with a default fake settings store unless a test passes its own."""
     return DeviceActionDialog(*args, settings=settings if settings is not None else _FakeSettings(), **kwargs)
+
+
+def _warning_box(dialog: DeviceActionDialog) -> QMessageBox | None:
+    """The warning box the dialog is showing, if any."""
+    return dialog.findChild(QMessageBox)
 
 
 _RULE = (
@@ -48,24 +54,22 @@ class TestManualAllowsAreNotLockGated:
             assert btn.isEnabled()
 
     @pytest.mark.parametrize("handler", ["_on_allow_always", "_on_allow_once"])
-    def test_allow_handlers_apply_without_a_locker(self, dialog_with_screensaver, mocker, handler: str) -> None:
+    def test_allow_handlers_apply_without_a_locker(self, dialog_with_screensaver, handler: str) -> None:
         dialog, _ = dialog_with_screensaver
-        warn = mocker.patch.object(QMessageBox, "warning")
 
         getattr(dialog, handler)()
 
-        assert not warn.called
+        assert _warning_box(dialog) is None
         assert dialog.result_target is DeviceTarget.ALLOW
         dialog.close()
 
     @pytest.mark.parametrize("handler", ["_on_block_once", "_on_block_always"])
-    def test_block_handlers_apply_without_a_locker(self, dialog_with_screensaver, mocker, handler: str) -> None:
+    def test_block_handlers_apply_without_a_locker(self, dialog_with_screensaver, handler: str) -> None:
         dialog, _ = dialog_with_screensaver
-        warn = mocker.patch.object(QMessageBox, "warning")
 
         getattr(dialog, handler)()
 
-        assert not warn.called
+        assert _warning_box(dialog) is None
         assert dialog.result_target is DeviceTarget.BLOCK
         dialog.close()
 
@@ -237,6 +241,7 @@ def _make_device() -> Device:
     return Device.from_dbus(1, _RULE)
 
 
+
 class TestDialogConnectionWarning:
     """When the USBGuard daemon is not connected, action buttons must show a
     warning instead of silently accepting the click — the user must not
@@ -248,15 +253,35 @@ class TestDialogConnectionWarning:
         client = _FakeClient(connected=False)
         dialog = _dialog(_make_device(), client)
         qtbot.addWidget(dialog)
-        warn = mocker.patch.object(QMessageBox, "warning")
+        nested = mocker.patch.object(QMessageBox, "warning")
 
         getattr(dialog, handler)()
 
-        assert warn.called, f"{handler} did not warn while disconnected"
+        box = _warning_box(dialog)
+        assert box is not None, f"{handler} did not warn while disconnected"
+        assert box.text() == DAEMON_NOT_CONNECTED_WARNING
+        # QMessageBox.warning() runs its own event loop; see the lifetime test below.
+        assert not nested.called
         # No choice was recorded, so the app will not apply anything.
         assert dialog.result_target is None
         assert client.apply_policy_calls == []
         dialog.close()
+
+    def test_the_countdown_may_end_while_the_warning_is_open(self, qapp, qtbot, mocker) -> None:
+        """The timeout deletes the dialog, and the warning it owns must go with it.
+
+        With a nested event loop the box was still executing at that point and
+        the process died with a double free.
+        """
+        mocker.patch.object(QMessageBox, "warning")
+        dialog = _dialog(_make_device(), _FakeClient(connected=False), timeout=1)
+        dialog.show()
+        dialog._on_block_once()
+        box = _warning_box(dialog)
+        assert box is not None
+
+        with qtbot.waitSignals([dialog.destroyed, box.destroyed]):
+            dialog._tick()
 
     @pytest.mark.parametrize(
         ("handler", "target", "persistence"),
@@ -267,16 +292,15 @@ class TestDialogConnectionWarning:
             ("_on_block_always", DeviceTarget.BLOCK, Persistence.ALWAYS),
         ],
     )
-    def test_all_actions_record_choice_when_connected(self, qapp, qtbot, mocker, handler: str, target: DeviceTarget,
+    def test_all_actions_record_choice_when_connected(self, qapp, qtbot, handler: str, target: DeviceTarget,
                                                       persistence: Persistence) -> None:
         client = _FakeClient(connected=True)
         dialog = _dialog(_make_device(), client)
         qtbot.addWidget(dialog)
-        warn = mocker.patch.object(QMessageBox, "warning")
 
         getattr(dialog, handler)()
 
-        assert not warn.called
+        assert _warning_box(dialog) is None
         assert dialog.result_target is target
         assert dialog.persistence is persistence
 
@@ -313,16 +337,15 @@ class TestDismissAppliesNothing:
         assert dialog.result_target is None
         assert client.apply_policy_calls == []
 
-    def test_close_is_never_blocked(self, qapp, qtbot, mocker) -> None:
+    def test_close_is_never_blocked(self, qapp, qtbot) -> None:
         """Closing has no action that could fail, so it must never warn or stick."""
         client = _FakeClient(connected=False)
         dialog = _dialog(_make_device(), client)
         qtbot.addWidget(dialog)
-        warn = mocker.patch.object(QMessageBox, "warning")
 
         dialog._on_close()
 
-        assert not warn.called
+        assert _warning_box(dialog) is None
         assert dialog.result_target is None
 
     def test_timeout_applies_nothing(self, qapp, qtbot) -> None:

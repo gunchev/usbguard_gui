@@ -198,11 +198,13 @@ class DeviceActionDialog(QDialog):
         """
         reason = block_reason(self._client.connected)
         if reason is BlockReason.DAEMON_DISCONNECTED:
-            QMessageBox.warning(
-                self,
-                MESSAGE_BOX_TITLE,
-                DAEMON_NOT_CONNECTED_WARNING,
-            )
+            # open(), not QMessageBox.warning(): that runs a nested event loop, in
+            # which the countdown can delete this dialog while the box it owns is
+            # still executing -- a double free that takes the tray app down.
+            box = QMessageBox(QMessageBox.Icon.Warning, MESSAGE_BOX_TITLE, DAEMON_NOT_CONNECTED_WARNING,
+                              QMessageBox.StandardButton.Ok, self)
+            box.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+            box.open()
             return True
         return False
 
