@@ -251,7 +251,7 @@ class _ScreensaverThread(AsyncWorkerThread):
                 # feed ActiveChanged into the cached lock state.
                 if subscribed:
                     proxy.off_active_changed(self._on_active_changed)
-                reason = "timed out" if isinstance(e, asyncio.TimeoutError) else str(e)
+                reason = "timed out" if isinstance(e, TimeoutError) else str(e)
                 errors.append(f"{service.bus_name}: {reason}")
                 continue
             self._service = service
@@ -358,7 +358,7 @@ class _ScreensaverThread(AsyncWorkerThread):
             if revision == self._active_revision:
                 self._on_active_changed(bool(active))
             self.connected.emit(True)
-        except asyncio.TimeoutError:
+        except TimeoutError:
             log.debug("GetActive timed out")
             if generation == self._owner_generation:
                 self.connected.emit(False)
@@ -389,7 +389,7 @@ class _ScreensaverThread(AsyncWorkerThread):
             else:
                 await asyncio.wait_for(self._proxy.call_lock(), timeout=_CALL_TIMEOUT)
             self.connected.emit(True)
-        except asyncio.TimeoutError:
+        except TimeoutError:
             log.warning("Failed to lock screen: timed out")
             self.connected.emit(False)
         except DBusError as e:
