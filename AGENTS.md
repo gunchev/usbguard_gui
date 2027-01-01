@@ -64,6 +64,29 @@ uv run pytest -k test_name           # one test by name
 uv run tox                          # every supported Python (CI runs this on Fedora 44/45)
 ```
 
+### Dependencies and CI
+
+- **Supported Python follows supported Fedora.** Fedora is the only target, so a Python
+  version is dropped when it reaches end of life. The oldest version is repeated in
+  the packaging, lint, type-check, tox, CI and docs files: `git grep -nE '3\.11|py311'`
+  lists them, and they change together.
+- **Runtime minimums are untested by CI**, which installs near-latest versions. When
+  changing one, run the suite against it: `uv pip install --resolution lowest-direct -e .`
+  into a scratch venv, then the pytest packages in a second install. Update
+  `pyproject.toml`, `rpm/usbguard_gui.spec.in` and `docs/DESIGN.md` together, and check
+  that every Fedora release COPR builds for ships the new minimum, or its build fails.
+- **New releases wait 7 days** (`exclude-newer` in `[tool.uv]`), as protection against
+  malicious uploads. This replaces a committed `uv.lock`, which stays gitignored. The
+  comment there shows how to let one urgent fix through early.
+- **A local `uv.lock` keeps its old versions**, so `make check` can pass on tools months
+  behind CI. Run `uv lock --upgrade` first to test what CI tests.
+- **Workflows pin every action to a commit SHA** with the version in a comment
+  (`@<sha> # v7.0.1`), and declare the `permissions` they need. GitHub's generated
+  workflows use movable tags: pin those before committing. Dependabot updates the pins.
+- **Pull requests are rebase-merged**, the only method enabled. Every commit lands on
+  `master` and becomes a CHANGELOG line at release, so each one stands alone, with a
+  subject a user can read. CI runs `tox` on both Fedora releases and CodeQL first.
+
 ## Code Style Guidelines
 
 ### Formatting
