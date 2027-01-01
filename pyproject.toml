@@ -63,6 +63,13 @@ packages = ["src/usbguard_gui"]
 [tool.hatch.version]
 path = "src/usbguard_gui/__init__.py"
 
+[tool.uv]
+# Supply-chain cooldown (issue #3): malicious releases are often found and pulled within days, so
+# skip anything uploaded less than a week ago.  Chosen over committing uv.lock, which would stop us
+# testing against near-latest versions and which the tox environments would ignore anyway.
+# To take an urgent fix early: exclude-newer-package = { name = false }.  Needs uv >= 0.9.17.
+exclude-newer = "7 days"
+
 [tool.ruff]
 line-length = 120
 target-version = "py310"
