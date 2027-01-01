@@ -155,7 +155,8 @@ unlock**: it is blocked first, before any prompt or notice can be answered, and 
 persistent window — no timeout, no Escape, no default Allow — lists it with three choices:
 **Keep Once** (allowed until unplugged), **Keep Always** (a permanent rule — dock and KVM
 users want this; it ends the warnings for good) and **Block Always** (a permanent block
-rule). If the blocked device is your only input at all, unplug it and plug it back in:
+rule). If the USBGuard daemon is disconnected when you choose, nothing is applied: a
+notice says so and the window stays open for another try. If the blocked device is your only input at all, unplug it and plug it back in:
 the replug — same port or another — re-allows it, and the window says so. A device
 returning on a different port is called out in a notice, because an identical unit on
 another port is indistinguishable from the original.

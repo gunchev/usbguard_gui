@@ -27,6 +27,7 @@ PERMANENT_RULE_NOT_SAVED_NOTICE_TITLE = "Permanent rule not saved"
 HID_ATTACHED_NOTICE_TITLE = "New keyboard/HID attached"
 DEVICE_INSERTED_NOTICE_TITLE = "New USB device inserted"
 HID_REVOKE_FAILED_NOTICE_TITLE = "HID device could not be disabled"
+HID_KEEP_FAILED_NOTICE_TITLE = "HID device could not be enabled"
 
 # Appended when an ALLOW failed at the kernel's device bring-up (the sysfs write
 # of `authorized=1` came back with an errno) and the app switched the device back

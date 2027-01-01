@@ -13,8 +13,8 @@ from usbguard_gui.gate import lock_gate_open
 from usbguard_gui.input_inventory import InputNode, read_input_inventory
 from usbguard_gui.screensaver import ScreensaverMonitor
 from usbguard_gui.settings import SettingsProtocol
-from usbguard_gui.ui_strings import HANDBACK_NOTICE_TITLE, HID_ATTACHED_NOTICE_TITLE, HID_REVOKE_FAILED_NOTICE_TITLE, \
-    LOCK_AVAILABLE_NOTICE_TITLE, LOCK_UNAVAILABLE_NOTICE_TITLE
+from usbguard_gui.ui_strings import HANDBACK_NOTICE_TITLE, HID_ATTACHED_NOTICE_TITLE, HID_KEEP_FAILED_NOTICE_TITLE, \
+    HID_REVOKE_FAILED_NOTICE_TITLE, LOCK_AVAILABLE_NOTICE_TITLE, LOCK_UNAVAILABLE_NOTICE_TITLE
 
 log = logging.getLogger(__name__)
 
@@ -406,6 +406,17 @@ class DecisionEngine(QObject):
         """
         entry = self._quarantined.get(key)
         if entry is None or not entry.present:
+            return
+        if not self._client.connected:
+            # The client drops the call, so resolving here would close the
+            # warning over a device that stays blocked.
+            self.notify.emit(
+                HID_KEEP_FAILED_NOTICE_TITLE,
+                "The HID device could not be kept: the USBGuard daemon is disconnected. "
+                "It stays blocked for now; try again when the daemon is back.",
+                NOTIFY_WARNING,
+                10000,
+            )
             return
         persistence = Persistence.ALWAYS if always else Persistence.UNCHANGED
         self._client.apply_device_policy(entry.number, DeviceTarget.ALLOW, persistence,
