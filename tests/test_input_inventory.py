@@ -18,7 +18,8 @@ def _node(root: Path, number: int, *, name: str, bus: int = 0x0003, keys: str = 
     (node / "id" / "bustype").write_text(f"{bus:04x}\n")
     (node / "capabilities" / "key").write_text(keys + "\n")
     (node / "capabilities" / "abs").write_text(abs_bits + "\n")
-    (node / "capabilities" / "prop").write_text(props + "\n")
+    # A sibling of capabilities/, not a member of it: this is the kernel's layout.
+    (node / "properties").write_text(props + "\n")
     if usb_path is not None:
         assert tmp is not None
         target = (tmp / "devices" / "pci0000:00" / "usb1" / usb_path / f"{usb_path}:1.0"

@@ -129,7 +129,7 @@ def read_input_inventory(root: Path = INPUT_CLASS_PATH) -> list[InputNode] | Non
 
         keys = _read(entry / "capabilities" / "key") or ""
         abs_bits = _read(entry / "capabilities" / "abs") or ""
-        props = _read(entry / "capabilities" / "prop") or ""
+        props = _read(entry / "properties") or ""
 
         is_keyboard = any(_bitmap_has(keys, code)
                           for code in (*_LETTER_KEYS, *_DIGIT_KEYS, _KEY_ENTER, _KEY_SPACE))
