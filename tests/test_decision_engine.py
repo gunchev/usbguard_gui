@@ -1608,6 +1608,31 @@ class TestLockedHidAllowsAreRevokedAtUnlock:
         assert not dialog._btn_keep_once.isEnabled()
         assert dialog._btn_block_always.isEnabled()
 
+    @pytest.mark.parametrize("button", ["_btn_keep_once", "_btn_keep_always", "_btn_block_always"])
+    def test_a_click_while_the_daemon_is_away_keeps_the_warning_and_says_so(
+            self, tray_app, fake_client, fake_screensaver, mocker, button: str) -> None:
+        device = self._insert_while_locked(fake_client, fake_screensaver)
+        cycle_id = self._unlock(fake_client, fake_screensaver)
+        fake_client.list_devices_correlated.emit(cycle_id, [Device.from_dbus(1, device.raw_rule)])
+        key = quarantine_key(device)
+        dialog = tray_app._quarantine_dialogs[key]
+        calls = len(fake_client.apply_policy_calls)
+        show = mocker.patch.object(tray_app._tray, "showMessage")
+        fake_client._connected = False
+
+        getattr(dialog, button).click()
+
+        assert show.call_count == 1
+        assert key in tray_app._engine._quarantined
+        assert tray_app._quarantine_dialogs[key] is dialog
+        assert len(fake_client.apply_policy_calls) == calls
+
+        # The same click works once the daemon is back.
+        fake_client._connected = True
+        getattr(dialog, button).click()
+
+        assert key not in tray_app._engine._quarantined
+
     def test_replug_while_unlocked_re_allows_and_closes_the_warning(self, tray_app, fake_client,
                                                                     fake_screensaver) -> None:
         device = self._insert_while_locked(fake_client, fake_screensaver)
