@@ -191,6 +191,8 @@ diff exists, so `make check` actually fails on it.
 ## Project Structure
 
 ```
+AGENTS.md             # This file: instructions for agents (CLAUDE.md imports it)
+
 src/usbguard_gui/
     __init__.py       # Package init (exports __version__)
     __main__.py       # python -m entry point
@@ -202,6 +204,7 @@ src/usbguard_gui/
     device_dialog.py  # Device action dialog window
     device_list.py    # Device list window
     gate.py           # Action-gate authority: block_reason/lock_gate_open/hid_allow_gated
+    input_inventory.py # Live keyboards/pointers from sysfs, for the HID unlock quarantine
     screensaver.py    # Screen-locker registry / lock-state monitoring
     settings.py       # SettingsProtocol + the QSettings-backed Settings singleton
     ui_strings.py     # User-visible strings (notice titles, warnings)
@@ -217,6 +220,7 @@ tests/
     test_device_list.py     # Device list window
     test_dbus_client.py     # D-Bus client
     test_gate.py            # action-gate decision table
+    test_input_inventory.py # sysfs input inventory: classification, USB port attribution
     test_async_api.py       # Async signal-based API, locker registry
     test_screensaver_integration.py  # real D-Bus lockers on a private session bus
     test_settings.py        # SettingsProtocol conformance
