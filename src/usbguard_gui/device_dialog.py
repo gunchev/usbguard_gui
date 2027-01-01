@@ -23,6 +23,13 @@ if TYPE_CHECKING:
 DEFAULT_TIMEOUT = 30
 
 
+def _plain_label(text: str) -> QLabel:
+    """A label for device-supplied text, which QLabel would otherwise render as HTML."""
+    label = QLabel(text or "(unknown)")
+    label.setTextFormat(Qt.TextFormat.PlainText)
+    return label
+
+
 class DeviceActionDialog(QDialog):
     """Dialog shown when a new blocked USB device is inserted.
 
@@ -104,13 +111,13 @@ class DeviceActionDialog(QDialog):
     def _update_device_details(self) -> None:
         while self._device_form.rowCount():
             self._device_form.removeRow(0)
-        self._device_form.addRow("Name:", QLabel(self.device.name or "(unknown)"))
-        self._device_form.addRow("USB ID:", QLabel(self.device.id))
-        self._device_form.addRow("Type:", QLabel(self.device.class_description_string() or "(unknown)"))
+        self._device_form.addRow("Name:", _plain_label(self.device.name))
+        self._device_form.addRow("USB ID:", _plain_label(self.device.id))
+        self._device_form.addRow("Type:", _plain_label(self.device.class_description_string()))
         if self.device.serial:
-            self._device_form.addRow("Serial:", QLabel(self.device.serial))
-        self._device_form.addRow("Port:", QLabel(self.device.via_port or "(unknown)"))
-        self._device_form.addRow("Connection:", QLabel(self.device.with_connect_type or "(unknown)"))
+            self._device_form.addRow("Serial:", _plain_label(self.device.serial))
+        self._device_form.addRow("Port:", _plain_label(self.device.via_port))
+        self._device_form.addRow("Connection:", _plain_label(self.device.with_connect_type))
 
     def set_device(self, device: Device) -> None:
         """Retarget the dialog and its displayed details to a present instance."""
@@ -285,9 +292,9 @@ class QuarantineDialog(QDialog):
         layout.addWidget(explanation)
 
         form = QFormLayout()
-        self._port_label = self._plain_label(port)
-        form.addRow("Name:", self._plain_label(name))
-        form.addRow("USB ID:", self._plain_label(device_id))
+        self._port_label = _plain_label(port)
+        form.addRow("Name:", _plain_label(name))
+        form.addRow("USB ID:", _plain_label(device_id))
         form.addRow("Port:", self._port_label)
         layout.addLayout(form)
 
@@ -321,12 +328,6 @@ class QuarantineDialog(QDialog):
         self._btn_block_always.clicked.connect(lambda: self.block_always.emit())
 
         self.set_present(present, port)
-
-    @staticmethod
-    def _plain_label(text: str) -> QLabel:
-        label = QLabel(text or "(unknown)")
-        label.setTextFormat(Qt.TextFormat.PlainText)
-        return label
 
     def set_present(self, present: bool, port: str | None = None) -> None:
         """Update the device state; Keep is only possible while it is present."""

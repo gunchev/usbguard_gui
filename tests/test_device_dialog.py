@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from dataclasses import replace
 
 import pytest
 from fakes import _FakeClient, _FakeScreensaver, _FakeSettings
@@ -240,6 +241,31 @@ class TestQuarantineDialog:
 def _make_device() -> Device:
     return Device.from_dbus(1, _RULE)
 
+
+class TestDeviceStringsArePlainText:
+    """A device chooses its own strings, so markup in them must stay visible text."""
+
+    FORGED = "<b>Trusted</b><br>Type: Mass Storage"
+
+    def test_a_device_cannot_format_the_prompt(self, qapp, qtbot) -> None:
+        device = replace(_make_device(), name=self.FORGED, id=self.FORGED, serial=self.FORGED,
+                         via_port=self.FORGED, with_connect_type=self.FORGED)
+        dialog = _dialog(device, _FakeClient())
+        qtbot.addWidget(dialog)
+
+        shown = [label for label in dialog.findChildren(QLabel) if label.text() == self.FORGED]
+
+        assert len(shown) == 5
+        assert {label.textFormat() for label in shown} == {Qt.TextFormat.PlainText}
+
+    def test_retargeting_keeps_the_strings_plain(self, qapp, qtbot) -> None:
+        dialog = _dialog(_make_device(), _FakeClient())
+        qtbot.addWidget(dialog)
+
+        dialog.set_device(replace(_make_device(), name=self.FORGED))
+
+        shown = [label for label in dialog.findChildren(QLabel) if label.text() == self.FORGED]
+        assert [label.textFormat() for label in shown] == [Qt.TextFormat.PlainText]
 
 
 class TestDialogConnectionWarning:
