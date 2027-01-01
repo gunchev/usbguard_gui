@@ -16,10 +16,10 @@ BuildRequires:  python3-devel
 BuildRequires:  pyproject-rpm-macros
 BuildRequires:  desktop-file-utils
 BuildRequires:  python3dist(pyqt6) >= 6.5
-BuildRequires:  python3dist(dbus-fast) >= 1.0
+BuildRequires:  python3dist(dbus-fast) >= 4.0
 
 Requires:       python3dist(pyqt6) >= 6.5
-Requires:       python3dist(dbus-fast) >= 1.0
+Requires:       python3dist(dbus-fast) >= 4.0
 Requires:       usbguard
 Requires:       usbguard-dbus
 
