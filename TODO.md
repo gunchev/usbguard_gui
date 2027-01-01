@@ -105,8 +105,45 @@
       disable its Allow actions while `screensaver.active`.
 
 
+### Review follow-ups (Low)
+
+Open findings of `docs/REVIEW-2026-11-15.md`; the details and the suggested fixes are there.
+
+- [ ] **Finding 8, notices:** device names go into tray notification bodies unescaped. Check
+      whether each desktop renders markup there, then escape. The prompt itself is fixed.
+- [ ] **Finding 9:** two overlapping refreshes can leave the device list empty.
+- [ ] **Finding 12:** the restart after a package update waits for the next event, and fails in
+      the first 30 seconds of uptime.
+- [ ] **Finding 13:** some failures reach only the log, such as a polkit denial on an `Always`
+      decision.
+- [ ] **Finding 14:** a rolled-back permanent rule is restored at the end of the ruleset, where a
+      broader rule may shadow it.
+- [ ] **Finding 15:** a device that changes its serial on every connect gets a new prompt each
+      time, without a cap.
+- [ ] **Findings 16 and 17:** RPM scriptlets that change admin-owned state, and documentation that
+      still offers Reject.
+
+
 ## 1.0
 
+- [ ] **Release blocker: check that an active screen saver means a password is required**
+      (`docs/REVIEW-2026-11-15.md` finding 3). The HID flow allows a keyboard when the screen saver
+      reports active. Test KDE Plasma, GNOME, LXQt and XFCE with a grace period, blanking without a
+      lock, and a delayed lock.
+- [ ] **Decide when a quarantined device may be re-allowed by a replug.** A quarantined HID device
+      that reconnects while the screen is unlocked is allowed without a click, and its warning
+      closes (`_handle_quarantine_replug()` in `decision.py`). A malicious device can reconnect by
+      itself, and it works even when the warning says the password may have been typed into it.
+      `docs/HID-QUARANTINE.md` accepts this as the recovery for a machine with no other input, but
+      the code does it with another keyboard and mouse connected too.
+      Proposal: re-allow only when `_has_other_live_input()` finds nothing else; otherwise keep the
+      warning open and let the owner click Keep.
+- [ ] **Allow a keyboard plugged in behind the lock even if an inhibitor is held** (finding 6).
+      During a package update, for example, it stays blocked until the unlock it was needed for.
+      This changes a contract that a test pins, so it needs a decision first.
+- [ ] **Recover after one failed `Lock()`** (finding 18). A single error or a lock slower than 5
+      seconds turns the automatic HID flow off until the screen locker or the app restarts. Probe
+      `GetActive` again on a timer.
 - [ ] **Startup race on the permanent-allow cache** (`docs/REVIEW-2026-11-15.md` finding 5).
       The cache is empty until the first `list_rules` answer lands, so a device that arrives
       first is treated as unknown; it also ignores rule order, is wiped when a rules read fails,
