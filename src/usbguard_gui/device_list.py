@@ -14,7 +14,7 @@ from PyQt6.QtWidgets import QAbstractItemView, QHeaderView, QMainWindow, QMenu, 
 
 from usbguard_gui.device import Device, DeviceTarget, Persistence, rule_is_broader_than_device, rule_matches_device
 from usbguard_gui.gate import BlockReason, block_reason
-from usbguard_gui.ui_strings import DAEMON_NOT_CONNECTED_WARNING, MESSAGE_BOX_TITLE
+from usbguard_gui.ui_strings import DAEMON_NOT_CONNECTED_WARNING, DEVICE_LIST_STALE_WARNING, MESSAGE_BOX_TITLE
 
 log = logging.getLogger(__name__)
 
@@ -199,6 +199,9 @@ class DeviceListWindow(QMainWindow):
         self._refresh_pending = False
         # None until the devices of this refresh are here.
         self._pending_devices: list[Device] | None = None
+        # Whether the rows may carry device numbers of a daemon that went away.
+        self._rows_stale = False
+        self._menu: QMenu | None = None
         self.setWindowTitle("USBGuard — Devices")
         self.resize(900, 500)
 
@@ -251,10 +254,20 @@ class DeviceListWindow(QMainWindow):
 
         self._client.device_presence_changed.connect(self._schedule_refresh)
         self._client.device_policy_changed.connect(self._schedule_refresh)
+        self._client.connection_changed.connect(self._on_connection_changed)
         # Connect result signals once — previously _do_refresh() added a fresh
         # lambda per call, leaking one connection per refresh.
         self._client.list_devices_result.connect(self._on_list_devices_result)
         self._client.list_rules_result.connect(self._on_list_rules_result)
+
+    def _on_connection_changed(self, connected: bool) -> None:
+        """Distrust the rows across a daemon gap: its device numbers restart with it."""
+        self._rows_stale = True
+        if self._menu is not None:
+            # It acts on the device it was opened for, number included.
+            self._menu.close()
+        if connected:
+            self._request_refresh()
 
     def _schedule_refresh(self) -> None:
         self._refresh_pending = True
@@ -295,6 +308,7 @@ class DeviceListWindow(QMainWindow):
             self._refresh_pending = False
             return
         self._refresh_pending = False
+        self._rows_stale = False
         self._model.set_devices(self._pending_devices, _permanent_rule_strings(rules))
         if not self._columns_sized:
             self._view.resizeColumnsToContents()
@@ -341,7 +355,9 @@ class DeviceListWindow(QMainWindow):
             menu.addAction(label, lambda _checked=False, t=target, p=persistence: self._apply(device, t, p))
         vp = self._view.viewport()
         assert vp is not None
+        self._menu = menu
         menu.exec(vp.mapToGlobal(pos))
+        self._menu = None
 
     #: The action set, shared verbatim with the tray dialog.
     _ACTION_SET: tuple[tuple[str, DeviceTarget, Persistence], ...] = (
@@ -382,6 +398,12 @@ class DeviceListWindow(QMainWindow):
                 MESSAGE_BOX_TITLE,
                 DAEMON_NOT_CONNECTED_WARNING,
             )
+            return
+        if self._rows_stale:
+            log.warning("Action %s on device %d not applied: the list predates a USBGuard restart",
+                        target.name, device.number)
+            self._request_refresh()
+            QMessageBox.warning(self, MESSAGE_BOX_TITLE, DEVICE_LIST_STALE_WARNING)
             return
         # `Once` needs the raw rule too, not just `Always`: the client keys the
         # deletion on device identity, and that identity comes from this string.

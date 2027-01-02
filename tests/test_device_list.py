@@ -7,7 +7,7 @@ from typing import ClassVar
 
 import pytest
 from fakes import _FakeClient, _FakeScreensaver, _FakeSettings
-from PyQt6.QtCore import QSettings, Qt
+from PyQt6.QtCore import QPoint, QSettings, Qt
 
 from usbguard_gui import device_list
 from usbguard_gui.device import Device, DeviceTarget, Persistence
@@ -547,3 +547,76 @@ class TestPersistenceIsResolvedOncePerRow:
         model.set_devices(self._devices(1), [])
 
         assert model._bg_color(5) is None
+
+
+class TestRowsAfterADaemonRestart:
+    """USBGuard's device numbers restart with the daemon, so an old row must not act."""
+
+    @pytest.fixture()
+    def restarted(self, window, client, mocker):
+        """The window shows device 1; the daemon went away and came back."""
+        window._request_refresh()
+        client.list_devices_result.emit([_make_device(1)])
+        client.list_rules_result.emit([])
+        client.list_devices_calls = 0
+        self.warning = mocker.patch.object(device_list.QMessageBox, "warning")
+        for up in (False, True):
+            client._connected = up
+            client.connection_changed.emit(up)
+        return window
+
+    def test_a_reconnect_refreshes_the_list(self, restarted, client) -> None:
+        assert client.list_devices_calls == 1
+
+    def test_an_old_row_does_not_act_until_the_list_is_fresh(self, restarted, client) -> None:
+        restarted._apply(restarted._model.device_at(0), DeviceTarget.ALLOW, Persistence.ONCE)
+
+        assert client.apply_policy_calls == []
+        assert self.warning.call_args.args[2] == device_list.DEVICE_LIST_STALE_WARNING
+
+        client.list_devices_result.emit([_make_device(7)])
+        client.list_rules_result.emit([])
+        restarted._apply(restarted._model.device_at(0), DeviceTarget.ALLOW, Persistence.ONCE)
+
+        assert client.apply_policy_calls == [(7, DeviceTarget.ALLOW, Persistence.ONCE)]
+
+    def test_the_rules_the_app_asks_for_do_not_end_the_refresh(self, restarted, client) -> None:
+        """On a reconnect the app reads the rules too, and that answer comes first."""
+        client.list_rules_result.emit([])
+        assert restarted._model.rowCount() == 1
+        assert restarted._rows_stale
+
+        client.list_devices_result.emit([_make_device(7)])
+        client.list_rules_result.emit([])
+
+        assert restarted._model.device_at(0).number == 7
+
+    def test_a_failed_refresh_leaves_the_rows_untrusted(self, restarted, client) -> None:
+        client.list_devices_result.emit(None)
+
+        restarted._apply(restarted._model.device_at(0), DeviceTarget.BLOCK, Persistence.ALWAYS)
+
+        assert client.apply_policy_calls == []
+        assert client.list_devices_calls == 2, "the refused click asks for a fresh list"
+
+    def test_an_open_menu_closes_with_the_daemon(self, window, client, monkeypatch) -> None:
+        window._request_refresh()
+        client.list_devices_result.emit([_make_device(1)])
+        client.list_rules_result.emit([])
+        window._view.selectRow(0)
+        closed: list[bool] = []
+
+        class _Menu(device_list.QMenu):
+            def exec(self, *_args) -> None:
+                client.connection_changed.emit(False)
+
+            def close(self) -> bool:
+                closed.append(True)
+                return super().close()
+
+        monkeypatch.setattr(device_list, "QMenu", _Menu)
+
+        window._show_context_menu(QPoint(0, 0))
+
+        assert closed == [True]
+        assert window._menu is None

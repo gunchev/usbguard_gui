@@ -93,6 +93,7 @@ decision rather than inheriting another device's dialog or held choice. An exist
 dialog updates on every return, including when the device returns already allowed.
 If USBGuard restarts while a dialog is open, the dialog takes no choice until USBGuard has
 reported its devices again, and closes without a decision if the device is already allowed.
+The device list refreshes itself after a restart and refuses actions until it has.
 The one exception is the HID contract below: a held *Allow* for a device with a
 HID interface hands the live authorization back to the lock-first flow rather
 than bypassing it. That held *Once* does not carry its other half there — no permanent

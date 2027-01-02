@@ -20,6 +20,10 @@ DEVICE_LOOKUP_WARNING = (
     "USBGuard restarted and has not reported this device yet.\nThe action was not applied — "
     "try again in a moment."
 )
+DEVICE_LIST_STALE_WARNING = (
+    "USBGuard restarted, so this list was out of date.\nThe action was not applied — "
+    "try again with the refreshed list."
+)
 
 # Tray notification titles (the first argument of showMessage).
 LOCK_UNAVAILABLE_NOTICE_TITLE = "Screen locking unavailable"
