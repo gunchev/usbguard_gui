@@ -323,6 +323,26 @@ def test_one_failed_lock_does_not_end_locking(qtbot, private_session_bus, monkey
             monitor.stop()
 
 
+def test_a_lock_without_an_effect_is_reported(qtbot, private_session_bus, monkeypatch):
+    """The app then prompts for the keyboard that waits for this lock."""
+    monkeypatch.setattr("usbguard_gui.screensaver._CONNECT_RETRY_INTERVAL", 0.2)
+    with _running_lockers([_FREEDESKTOP]) as stubs:
+        monitor = ScreensaverMonitor()
+        try:
+            monitor.connect()
+            qtbot.waitUntil(lambda: monitor.connected, timeout=5000)
+            reported: list[bool] = []
+            monitor.active_changed.connect(reported.append)
+
+            monitor.lock()
+
+            assert stubs[0].lock_called.wait(timeout=5)
+            qtbot.waitUntil(lambda: reported == [False], timeout=5000)
+            assert monitor.connected is True
+        finally:
+            monitor.stop()
+
+
 def test_no_service_reports_disconnected(qtbot, private_session_bus):
     monitor = ScreensaverMonitor()
     events: list[bool] = []

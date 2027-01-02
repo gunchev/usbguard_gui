@@ -434,7 +434,9 @@ class _ScreensaverThread(AsyncWorkerThread):
         generation = self._owner_generation
         try:
             await asyncio.wait_for(self._call_lock(), timeout=_CALL_TIMEOUT)
-            self._probe_at = None
+            # KDE reports success even when an administrator has forbidden the
+            # lock, so ask whether the screen did lock.
+            self._probe_at = None if self._active else time.monotonic() + _CONNECT_RETRY_INTERVAL
             self.connected.emit(True)
         except Exception as e:
             reason = "timed out" if isinstance(e, TimeoutError) else e

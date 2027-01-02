@@ -239,7 +239,8 @@ lock rather than pretending:
   lock state, and an earlier locked state cannot automatically authorize a device during
   the restart. After a failed lock request the app asks the locker again every 5 seconds. If
   the screen did lock, only late, the new keyboard works as usual; if it did not, the keyboard
-  gets the ordinary prompt.
+  gets the ordinary prompt. The same check follows a lock request that succeeded but did not
+  lock the screen, for example when an administrator has forbidden locking in KDE Plasma.
 - **A logind idle/block inhibitor is held** (a `dnf`/`rpm` transaction, a *"Prevent screen
   lock"* toggle, `systemd-inhibit --what=idle`, …). The auto-allow-then-lock flow is
   skipped and the HID device falls through to the normal prompt path, where it is **not**
