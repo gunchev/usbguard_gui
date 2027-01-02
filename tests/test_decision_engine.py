@@ -293,12 +293,21 @@ class TestAllowOnlyBehindAConfirmedLock:
         assert fake_client.apply_policy_calls == []
         assert tray_app._engine._hid_pending_devices == {1}
 
-    def test_a_permanently_allowed_keyboard_counts_as_the_one(self, tray_app, fake_client, fake_screensaver,
-                                                              mocker) -> None:
-        """It gets no record to revoke, but it can already type the password."""
+    def test_an_allow_is_revoked_whatever_the_known_rules_say(self, tray_app, fake_client,
+                                                              fake_screensaver) -> None:
+        """The rule may be gone by now: nothing reports one that is removed with
+        `usbguard remove-rule`."""
+        rule = _make_hid_device(1).raw_rule
+        fake_client.list_rules_result.emit([(5, rule.replace("block", "allow", 1))])
+
+        self._insert_behind_the_lock(tray_app, fake_client, fake_screensaver)
+
+        assert fake_client.apply_policy_calls == [(1, DeviceTarget.ALLOW, Persistence.UNCHANGED)]
+        assert list(tray_app._engine._locked_allows) == [dialog_identity(_make_hid_device(1))]
+
+    def test_one_confirmation_allows_one_keyboard(self, tray_app, fake_client, fake_screensaver) -> None:
         fake_screensaver.confirms = None
         _wait_for_lock(tray_app, 1, 2)
-        mocker.patch.object(tray_app._engine, "_is_permanently_allowed", side_effect=lambda d: d.number == 1)
         fake_screensaver._active = True
 
         fake_screensaver.lock_confirmed.emit(True)
@@ -703,6 +712,15 @@ class TestHIDPermanentlyAllowed:
                                                self.ALLOW_RULE, rule_id, {})
 
         assert fake_client.list_rules_calls - before == asks
+
+    def test_an_insertion_asks_for_the_rules(self, tray_app, fake_client) -> None:
+        """No signal tells of a rule that was added or removed on the command line."""
+        before = fake_client.list_rules_calls
+
+        fake_client.device_presence_changed.emit(1, int(PresenceEvent.INSERT), int(DeviceTarget.ALLOW),
+                                                 self.ALLOW_RULE, {})
+
+        assert fake_client.list_rules_calls == before + 1
 
 
 # ---------------------------------------------------------------------------
@@ -1674,8 +1692,10 @@ class TestLockedHidAllowsAreRevokedAtUnlock:
         assert [entry.number for entry in seen] == [1]
 
     def test_a_permanent_allow_is_not_revoked(self, tray_app, fake_client, fake_screensaver) -> None:
-        fake_client.list_rules_result.emit([(1, _make_hid_device().raw_rule.replace("block", "allow", 1))])
-        self._insert_while_locked(fake_client, fake_screensaver)
+        """The daemon names the rule behind its own allow."""
+        device = self._insert_while_locked(fake_client, fake_screensaver)
+        fake_client.device_policy_changed.emit(1, int(DeviceTarget.BLOCK), int(DeviceTarget.ALLOW),
+                                               device.raw_rule.replace("block", "allow", 1), 1, {})
         assert tray_app._engine._locked_allows == {}
 
         fake_screensaver._active = False
