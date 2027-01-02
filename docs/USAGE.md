@@ -166,7 +166,8 @@ list allows the device, or if you choose **Block Always** in the device list.
 same port or another — re-allows it, and the window says so. With another keyboard, mouse,
 touchpad or touchscreen connected, a replug does not re-allow it: it stays blocked and the
 window waits for your click, because a malicious device can fake a replug by disconnecting
-itself. If that other input does not work, unplug it first. A
+itself. If that other input does not work, unplug it first. If the app cannot read the
+list of connected inputs, it re-allows the device, because refusing could lock you out. A
 device that a permanent rule blocks stays blocked either way, provided the app could read
 the rules. A device returning on a
 different port is called out in a notice, because an identical unit on another port is

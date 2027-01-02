@@ -126,8 +126,11 @@ Open findings of `docs/REVIEW-2026-11-15.md`; the details and the suggested fixe
       broader rule may shadow it.
 - [ ] **Finding 15:** a device that changes its serial on every connect gets a new prompt each
       time, without a cap.
-- [ ] **Findings 16 and 17:** RPM scriptlets that change admin-owned state, and documentation that
-      still offers Reject.
+- [ ] **Finding 16:** RPM scriptlets change admin-owned state (`rpm/usbguard_gui.spec.in`): removal
+      disables `usbguard-dbus.service`, and a missing `rules.conf` is created with the scriptlet's
+      umask.
+- [ ] **Finding 17:** texts still offer Reject, which the UI no longer has (`pyproject.toml`,
+      `AGENTS.md`, `rpm/usbguard_gui.spec.in`, `docs/DESIGN.md`, and a tray notice in `decision.py`).
 
 
 ## 1.0
