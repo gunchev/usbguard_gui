@@ -46,6 +46,8 @@ CATCH_ALL_WARNINGS = {
     "allow": "Every unknown USB device is allowed, because of an \"allow\" rule without conditions.",
     "reject": "Every unknown USB device is removed at once, because of a \"reject\" rule without conditions.",
 }
+CATCH_ALL_GNOME_WARNING = ("Every unknown USB device is allowed, because of a rule that GNOME adds at login. "
+                           "\"GNOME\" in docs/INSTALL.md says how to turn it off.")
 
 # Appended when an ALLOW failed at the kernel's device bring-up (the sysfs write
 # of `authorized=1` came back with an errno) and the app switched the device back

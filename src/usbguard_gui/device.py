@@ -422,15 +422,22 @@ def rule_matches_device(rule: str, device: Device) -> bool | None:
     return True
 
 
-def catch_all_target(rules: Iterable[str]) -> str | None:
-    """Return the target of the first rule without conditions, if there is one.
+#: GNOME adds ``allow id *:* label "..."`` with this label at every login.
+GNOME_RULE_LABEL = "GNOME_SETTINGS_DAEMON_RULE"
+
+
+def catch_all_rule(rules: Iterable[str]) -> str | None:
+    """Return the first rule that matches every device, if there is one.
 
     It decides for every device that no rule above it matches, so the rules
-    below it, and the daemon's own default, never count.
+    below it, and the daemon's own default, never count.  A label is only a
+    name, and ``*:*`` is every device ID.
     """
     for rule in rules:
-        if parse_rule_predicates(rule) == []:
-            return rule.split()[0]
+        predicates = parse_rule_predicates(rule)
+        if predicates is not None and all(predicate[0] == "label" or predicate == ("id", "equals", ["*:*"])
+                                          for predicate in predicates):
+            return rule
     return None
 
 
