@@ -370,6 +370,7 @@ class DeviceListWindow(QMainWindow):
         self._menu = menu
         menu.exec(vp.mapToGlobal(pos))
         self._menu = None
+        menu.deleteLater()  # a child of this window, which lives as long as the app
 
     #: The action set, shared verbatim with the tray dialog.
     _ACTION_SET: tuple[tuple[str, DeviceTarget, Persistence], ...] = (
