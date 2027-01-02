@@ -216,7 +216,8 @@ one, and asks `GetActive` after it. `on_lock_confirmed` is the only place that a
   was never active, so it is deferred to the unlock prompt as well. After any other error it may
   be active, and the unlock revokes it.
 
-Checked against the real KDE Plasma 6.8.4 locker in an isolated session. The other lockers
+Checked against the real KDE Plasma 6.8.4 locker in an isolated session, and against GNOME 51
+and xfce4-screensaver 4.20 in virtual machines ([VM-TESTS.md](VM-TESTS.md)). The other lockers
 were checked by reading their source and against stand-ins only.
 
 ## 4. What a rogue device can and cannot do
