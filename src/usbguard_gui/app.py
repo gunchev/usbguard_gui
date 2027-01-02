@@ -16,14 +16,15 @@ from PyQt6.QtWidgets import QApplication, QMenu, QMessageBox, QSystemTrayIcon
 import usbguard_gui
 from usbguard_gui.dbus_client import USBGuardClient
 from usbguard_gui.decision import NOTIFY_WARNING, DecisionEngine, QuarantineEntry, QuarantineKey, dialog_identity
-from usbguard_gui.device import Device, DeviceTarget, Persistence, PresenceEvent, catch_all_target, enum_name
+from usbguard_gui.device import GNOME_RULE_LABEL, Device, DeviceTarget, Persistence, PresenceEvent, catch_all_rule, \
+    enum_name
 from usbguard_gui.device_dialog import DEFAULT_TIMEOUT, DeviceActionDialog, QuarantineDialog
 from usbguard_gui.device_list import DeviceListWindow
 from usbguard_gui.screensaver import ScreensaverMonitor
 from usbguard_gui.settings import Settings, SettingsProtocol
-from usbguard_gui.ui_strings import BROADER_RULE_NOTICE_TITLE, CATCH_ALL_NOTICE_TITLE, CATCH_ALL_WARNINGS, \
-    DECISION_NOT_APPLIED_NOTICE_TITLE, DEVICE_BRING_UP_NOTICE_TITLE, DEVICE_INSERTED_NOTICE_TITLE, MESSAGE_BOX_TITLE, \
-    PERMANENT_RULE_NOT_SAVED_NOTICE_TITLE, TEMP_DECISION_NOT_APPLIED_NOTICE_TITLE, \
+from usbguard_gui.ui_strings import BROADER_RULE_NOTICE_TITLE, CATCH_ALL_GNOME_WARNING, CATCH_ALL_NOTICE_TITLE, \
+    CATCH_ALL_WARNINGS, DECISION_NOT_APPLIED_NOTICE_TITLE, DEVICE_BRING_UP_NOTICE_TITLE, DEVICE_INSERTED_NOTICE_TITLE, \
+    MESSAGE_BOX_TITLE, PERMANENT_RULE_NOT_SAVED_NOTICE_TITLE, TEMP_DECISION_NOT_APPLIED_NOTICE_TITLE, \
     TEMP_DECISION_PARTLY_CHANGED_NOTICE_TITLE
 
 log = logging.getLogger(__name__)
@@ -173,7 +174,10 @@ class USBGuardTrayApp:
         """
         if rules is None:
             return  # a failed read says nothing about the rules
-        warning = CATCH_ALL_WARNINGS.get(catch_all_target(rule for _, rule in rules) or "", "")
+        rule = catch_all_rule(rule for _, rule in rules) or ""
+        warning = CATCH_ALL_WARNINGS.get(rule.partition(" ")[0], "")
+        if warning and GNOME_RULE_LABEL in rule:
+            warning = CATCH_ALL_GNOME_WARNING
         if warning == self._catch_all_warning:
             return
         self._catch_all_warning = warning

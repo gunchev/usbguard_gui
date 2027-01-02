@@ -50,6 +50,33 @@ copy it there. It is the open policy, and the strict one has no effect next to i
 version 0.13.1 install the same rule under `/usr/share/polkit-1/rules.d/`. An upgrade removes that
 one, and a downgrade brings it back.
 
+### GNOME
+
+**Turn off GNOME's own USB protection, or the app never asks.** At every login GNOME tells
+USBGuard to allow all devices, and the open policy lets it. That holds behind the lock screen too.
+The app shows its gray icon while this rule exists. GNOME's `usb-protection` setting does not
+help: the rule is added even when it is off.
+
+Turn the service off for all users, and have USBGuard forget the rule:
+
+```bash
+sudo systemctl --global mask org.gnome.SettingsDaemon.UsbProtection.service
+systemctl --user daemon-reload
+systemctl --user stop org.gnome.SettingsDaemon.UsbProtection.service
+sudo systemctl restart usbguard
+```
+
+Check it after the next login. This command must print nothing:
+
+```bash
+sudo usbguard list-rules | grep GNOME_SETTINGS_DAEMON_RULE
+```
+
+`sudo systemctl --global unmask org.gnome.SettingsDaemon.UsbProtection.service` undoes it.
+
+GNOME shows no tray icons by itself. Install and enable the AppIndicator extension
+(`gnome-shell-extension-appindicator` on Fedora); without it the app does not start.
+
 ### Fedora
 
 On Fedora installing the RPM package will start the app on session start in KDE.

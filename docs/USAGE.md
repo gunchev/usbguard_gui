@@ -15,8 +15,9 @@ device that no earlier rule matches: it is allowed at once, or removed at once a
 listed. The protection against malicious keyboards described below is off too. The tooltip says
 which of the two it is, and a notification says it once after each start of the app. To be asked
 again, find the rule with `usbguard list-rules` and remove it with
-`sudo usbguard remove-rule NUMBER`. The icon changes back when you open the device list or plug
-in a device. A `block` without conditions is fine: the app then asks.
+`sudo usbguard remove-rule NUMBER`. On GNOME the rule comes back at every login: see *GNOME* in
+[INSTALL.md](INSTALL.md#gnome). The icon changes back when you open the device list or plug in a
+device. A `block` without conditions is fine: the app then asks.
 
 ### Device Detection Flow
 

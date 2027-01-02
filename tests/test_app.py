@@ -951,6 +951,20 @@ class TestCatchAllRule:
         assert tray_app._tray.toolTip() == "USBGuard GUI — connected"
         assert self._picture(tray_app) == normal
 
+    @pytest.mark.parametrize("rule", ["allow id *:*", 'allow label "mine"', 'allow id *:* label "mine"'])
+    def test_a_label_and_any_id_are_no_conditions(self, tray_app, fake_client, show, rule) -> None:
+        fake_client.list_rules_result.emit([self.OWN, (2, rule)])
+
+        assert "is allowed" in show.call_args.args[1]
+        assert "GNOME" not in show.call_args.args[1]
+
+    def test_the_rule_of_gnome_is_named(self, tray_app, fake_client, show) -> None:
+        """GNOME adds it at login, whatever its USB settings say."""
+        fake_client.list_rules_result.emit([self.OWN, (5, 'allow id *:* label "GNOME_SETTINGS_DAEMON_RULE"')])
+
+        assert "GNOME" in show.call_args.args[1]
+        assert "GNOME" in tray_app._tray.toolTip()
+
     def test_it_is_announced_once(self, tray_app, fake_client, show) -> None:
         for _ in range(2):
             fake_client.list_rules_result.emit([(1, "allow")])
@@ -969,8 +983,10 @@ class TestCatchAllRule:
 
     @pytest.mark.parametrize("rules", [
         [OWN], [], [(1, "block")], [(1, "block"), (2, "allow")], [(1, "allow with-interface 08:*:*")],
-        [(1, 'allow "')],
-    ], ids=["device rule", "no rules", "block", "behind a block", "a class of devices", "unreadable"])
+        [(1, 'allow "')], [(1, "allow id 1234:*")],
+        [(1, "allow id none-of { *:* }")], [(1, "block id *:*"), (2, "allow")],
+    ], ids=["device rule", "no rules", "block", "behind a block", "a class of devices", "unreadable", "one vendor",
+            "no ID", "behind a block of any ID"])
     def test_other_rules_are_no_reason_to_warn(self, tray_app, fake_client, show, rules) -> None:
         fake_client.connection_changed.emit(True)
 
