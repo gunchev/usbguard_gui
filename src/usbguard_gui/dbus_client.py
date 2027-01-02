@@ -139,15 +139,13 @@ class _DeviceBringUpError(DBusError):
     which reads `type`) sees it exactly as it saw the daemon's own error.
     `summary` is the one-sentence `device_bring_up_failure()` text for the log;
     `explanation` is what the user is told, grown by each caller that knows
-    more (what happened to the permanent rule).  `reported` is set once a
-    notice has carried it, so the outer handler does not report it twice.
+    more (what happened to the permanent rule).
     """
 
     def __init__(self, cause: DBusError, summary: str, explanation: str) -> None:
         super().__init__(cause.type, cause.text, cause.reply)
         self.summary = summary
         self.explanation = explanation
-        self.reported = False
 
 
 # Pre-load introspection XML at import time so the async event loop never
@@ -222,6 +220,10 @@ class _DBusThread(AsyncWorkerThread):
     # device_id, action, explanation: the device itself failed to come up on a
     # path no other failure signal reports (Always, the lock-flow allow).
     device_bring_up_failed = pyqtSignal(int, str, str)
+    # device_id, action, reason, refused: any other failure of a live change that
+    # none of the signals above reports.  `refused` means that the daemon did
+    # nothing; after other errors the change may still have happened.
+    apply_failed = pyqtSignal(int, str, str, bool)
     # The `Once` half that succeeded but did not finish: the device's own rule is
     # gone, yet a broader rule that merely *covers* it is still in force.  Those
     # are deliberately not removed -- `allow id 1d6b:0002` is usually hand-written
@@ -449,6 +451,7 @@ class _DBusThread(AsyncWorkerThread):
     async def _apply_policy(self, device_id: int, target: DeviceTarget, persistence: Persistence,
                             device_rule: str | None = None) -> None:
         flags = MessageFlag.NONE if persistence is Persistence.UNCHANGED else _MAY_PROMPT
+        reported = False  # whether a notice already told the user about the failure
         try:
             if persistence is Persistence.ALWAYS and target is DeviceTarget.REJECT:
                 # Ghost guard.  A permanent `reject` fires remove=1 on every
@@ -502,6 +505,7 @@ class _DBusThread(AsyncWorkerThread):
                     # decision quietly expires the next time the device is
                     # unplugged.
                     self.permanent_write_failed.emit(device_id, target.name.lower(), str(e))
+                    reported = True
                     raise
             elif persistence is Persistence.ONCE and self._policy_iface is not None:
                 # Clear first, then apply live.  If the removal fails we have
@@ -532,6 +536,7 @@ class _DBusThread(AsyncWorkerThread):
                                   f"The policy for this device has changed even though the temporary "
                                   f"decision did not take effect.")
                     self.permanent_clear_failed.emit(device_id, target.name.lower(), reason, bool(e.removed))
+                    reported = True
                     raise e.cause from e
                 except DBusError as e:
                     # The clear opens with listRules, before it has removed
@@ -545,6 +550,7 @@ class _DBusThread(AsyncWorkerThread):
                     log.error("Could not read the permanent ruleset to clear device %d's rule: %s",
                               device_id, e)
                     self.permanent_clear_failed.emit(device_id, target.name.lower(), str(e), False)
+                    reported = True
                     raise
                 try:
                     await self._apply_live(device_id, target, False, flags)
@@ -552,15 +558,12 @@ class _DBusThread(AsyncWorkerThread):
                     # A sysfs bring-up failure is the device itself refusing to
                     # come up, not a refusal of the user's decision, and it needs
                     # saying: the raw daemon text is a C++ syscall expression.
-                    if isinstance(e, _DeviceBringUpError):
-                        reason = e.explanation
-                        e.reported = True
-                    else:
-                        reason = str(e)
+                    reason = e.explanation if isinstance(e, _DeviceBringUpError) else str(e)
                     if removed:
                         listed = "; ".join(f"{text} (rule {rule_id})" for rule_id, text in removed)
                         reason = f"{reason}\nAlready removed from the stored policy: {listed}."
                     self.temporary_apply_failed.emit(device_id, target.name.lower(), reason, bool(removed))
+                    reported = True
                     # Keep permission/business failures connected; the outer
                     # handler alone owns the transport/reconnect decision.
                     raise
@@ -575,7 +578,14 @@ class _DBusThread(AsyncWorkerThread):
                 log.info("Applied %s to device %d (%s) → rule %d",
                          target.name, device_id, persistence.name, rule_id)
         except DBusError as e:
-            if _is_permission_error(e):
+            refused = _is_permission_error(e)
+            # A failure that only reached the log left the user with a dead
+            # device and no word.
+            if not reported and isinstance(e, _DeviceBringUpError):
+                self.device_bring_up_failed.emit(device_id, target.name.lower(), e.explanation)
+            elif not reported:
+                self.apply_failed.emit(device_id, target.name.lower(), str(e), refused)
+            if refused:
                 log.error(
                     "Not authorized to apply policy to device %d (target=%s, persistence=%s) — install polkit rule",
                     device_id,
@@ -587,11 +597,6 @@ class _DBusThread(AsyncWorkerThread):
                     log.error("Policy %s on device %d failed at the device itself (persistence=%s): %s "
                               "[daemon: %s]",
                               target.name, device_id, persistence.name, e.summary, e.text)
-                    # Once reports through temporary_apply_failed; every other
-                    # path (Always, the lock-flow allow) used to stop at this
-                    # log line, leaving the user with a dead device and no word.
-                    if not e.reported:
-                        self.device_bring_up_failed.emit(device_id, target.name.lower(), e.explanation)
                 else:
                     log.error(
                         "Failed to apply policy to device %d (target=%s, persistence=%s): %s",
@@ -937,6 +942,7 @@ class USBGuardClient(QObject):
     # device_id, action, explanation: the device itself failed to come up on a
     # path no other failure signal reports (Always, the lock-flow allow).
     device_bring_up_failed = pyqtSignal(int, str, str)
+    apply_failed = pyqtSignal(int, str, str, bool)  # device_id, action, reason, refused
     permanent_rule_remains = pyqtSignal(int, str, str)
 
     def __init__(self, parent: QObject | None = None) -> None:
@@ -970,6 +976,7 @@ class USBGuardClient(QObject):
         self._thread.permanent_clear_failed.connect(self.permanent_clear_failed)
         self._thread.temporary_apply_failed.connect(self.temporary_apply_failed)
         self._thread.device_bring_up_failed.connect(self.device_bring_up_failed)
+        self._thread.apply_failed.connect(self.apply_failed)
         self._thread.permanent_rule_remains.connect(self.permanent_rule_remains)
         self._thread.start()
         return True

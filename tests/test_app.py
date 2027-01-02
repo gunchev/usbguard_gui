@@ -16,7 +16,8 @@ from PyQt6.QtWidgets import QSystemTrayIcon
 from usbguard_gui.app import PROMPT_COOLDOWN_SEC, USBGuardTrayApp
 from usbguard_gui.decision import dialog_identity
 from usbguard_gui.device import Device, DeviceTarget, Persistence, PresenceEvent
-from usbguard_gui.ui_strings import DEVICE_BRING_UP_NOTICE_TITLE, DEVICE_LOOKUP_WARNING
+from usbguard_gui.ui_strings import DECISION_NOT_APPLIED_NOTICE_TITLE, DEVICE_BRING_UP_NOTICE_TITLE, \
+    DEVICE_LOOKUP_WARNING
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -848,6 +849,19 @@ class TestFailedTemporaryActionWarning:
         else:
             assert "removed" not in title
             assert "stored policy has changed" not in body
+
+
+class TestFailedChangeNotice:
+    def test_a_refused_change_is_shown(self, tray_app, fake_client, mocker):
+        show = mocker.patch.object(tray_app._tray, "showMessage")
+
+        fake_client.apply_failed.emit(54, "block", "Not authorized.", True)
+
+        show.assert_called_once()
+        title, body, icon = show.call_args.args[:3]
+        assert title == DECISION_NOT_APPLIED_NOTICE_TITLE
+        assert body == "The block for device 54 did not take effect.\nNot authorized."
+        assert icon == QSystemTrayIcon.MessageIcon.Warning
 
 
 class TestDeviceBringUpFailureNotice:

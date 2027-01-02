@@ -60,7 +60,9 @@ completed policy, rather than racing it with an outdated snapshot.
 write is denied or fails, the device stays in the state you asked for **only until
 it is unplugged**, and the tray raises a *"Permanent rule not saved"* warning saying
 so. The mirror case exists too: if *Once* cannot remove the standing rule, nothing
-was applied at all and the tray raises *"Temporary decision not applied"*. A device
+was applied at all and the tray raises *"Temporary decision not applied"*. If *Always*
+cannot change the device itself, for example because the password was not entered, the tray
+raises *"Decision not applied"*. A device
 whose policy had grown several rules can fail halfway — some removed, some not — and
 that is reported separately as *"Temporary decision not applied — policy partly
 changed"*, because there the stored policy really did move and is worth checking by

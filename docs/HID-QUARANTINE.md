@@ -209,6 +209,9 @@ one, and asks `GetActive` after it. `on_lock_confirmed` is the only place that a
   about to type.
 - **Not confirmed**: the device is deferred to the unlock prompt. **No answer**: it stays
   blocked and waits; the locker is asked again every 5 seconds, and an unlock prompts for it.
+- **Polkit refuses the allow**, as the strict policy does for users outside `wheel`: the device
+  was never active, so it is deferred to the unlock prompt as well. After any other error it may
+  be active, and the unlock revokes it.
 
 Checked against the real KDE Plasma 6.8.4 locker in an isolated session. The other lockers
 were checked by reading their source and against stand-ins only.

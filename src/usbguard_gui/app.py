@@ -22,7 +22,7 @@ from usbguard_gui.device_list import DeviceListWindow
 from usbguard_gui.screensaver import ScreensaverMonitor
 from usbguard_gui.settings import Settings, SettingsProtocol
 from usbguard_gui.ui_strings import BROADER_RULE_NOTICE_TITLE, CATCH_ALL_NOTICE_TITLE, CATCH_ALL_WARNINGS, \
-    DEVICE_BRING_UP_NOTICE_TITLE, DEVICE_INSERTED_NOTICE_TITLE, MESSAGE_BOX_TITLE, \
+    DECISION_NOT_APPLIED_NOTICE_TITLE, DEVICE_BRING_UP_NOTICE_TITLE, DEVICE_INSERTED_NOTICE_TITLE, MESSAGE_BOX_TITLE, \
     PERMANENT_RULE_NOT_SAVED_NOTICE_TITLE, TEMP_DECISION_NOT_APPLIED_NOTICE_TITLE, \
     TEMP_DECISION_PARTLY_CHANGED_NOTICE_TITLE
 
@@ -225,6 +225,8 @@ class USBGuardTrayApp:
         self._client.permanent_clear_failed.connect(self._on_permanent_clear_failed)
         self._client.temporary_apply_failed.connect(self._on_temporary_apply_failed)
         self._client.device_bring_up_failed.connect(self._on_device_bring_up_failed)
+        self._client.apply_failed.connect(self._engine.on_apply_failed)
+        self._client.apply_failed.connect(self._on_apply_failed)
         self._client.permanent_rule_remains.connect(self._on_permanent_rule_remains)
 
     def _on_permanent_rule_remains(self, device_id: int, action: str, rule: str) -> None:
@@ -290,6 +292,14 @@ class USBGuardTrayApp:
         # line nobody tails is not an answer.
         self._tray.showMessage(
             DEVICE_BRING_UP_NOTICE_TITLE,
+            f"The {action} for device {device_id} did not take effect.\n{reason}",
+            QSystemTrayIcon.MessageIcon.Warning,
+            15000,
+        )
+
+    def _on_apply_failed(self, device_id: int, action: str, reason: str, _refused: bool) -> None:
+        self._tray.showMessage(
+            DECISION_NOT_APPLIED_NOTICE_TITLE,
             f"The {action} for device {device_id} did not take effect.\n{reason}",
             QSystemTrayIcon.MessageIcon.Warning,
             15000,
