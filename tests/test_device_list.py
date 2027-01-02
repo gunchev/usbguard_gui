@@ -175,6 +175,18 @@ class TestRefreshFlow:
 
         assert window._model.rowCount() == 1
 
+    def test_overlapping_refreshes_do_not_empty_the_list(self, window, client) -> None:
+        """The first refresh's rules must not stand in for the second one's devices."""
+        window._do_refresh()
+        client.list_devices_result.emit([_make_device(1)])
+        window._do_refresh()
+
+        client.list_rules_result.emit([])
+        client.list_devices_result.emit([_make_device(1), _make_device(2)])
+        client.list_rules_result.emit([])
+
+        assert window._model.rowCount() == 2
+
     def test_do_refresh_does_not_leak_signal_connections(self, window, client):
         """Repeated refreshes must not add new signal connections.
 
