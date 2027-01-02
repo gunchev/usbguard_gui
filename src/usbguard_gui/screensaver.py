@@ -49,6 +49,12 @@ XFCE_SCREENSAVER_BUS_NAME = "org.xfce.ScreenSaver"
 XFCE_SCREENSAVER_PATH = "/org/xfce/ScreenSaver"
 XFCE_SCREENSAVER_IFACE = "org.xfce.ScreenSaver"
 
+# Xfce's settings; the lock screen's own D-Bus service does not reveal them.
+XFCONF_BUS_NAME = "org.xfce.Xfconf"
+XFCONF_PATH = "/org/xfce/Xfconf"
+XFCONF_IFACE = "org.xfce.Xfconf"
+XFCONF_NOT_SET = "org.xfce.Xfconf.Error.PropertyNotFound"
+
 LOGIN1_BUS_NAME = "org.freedesktop.login1"
 LOGIN1_PATH = "/org/freedesktop/login1"
 LOGIN1_MANAGER_IFACE = "org.freedesktop.login1.Manager"
@@ -108,6 +114,10 @@ class _ScreensaverService:
     # GNOME's Lock() answers even when its settings, or an account without a
     # password, prevent the lock.  Its LockedHint in logind tells the truth.
     sets_locked_hint: bool = False
+    # Xfce ignores Lock() without an error when the user turned locking off, and
+    # a blank screen is still "active" then.  The xfconf channel and property of
+    # that switch, which is on unless it is set.
+    lock_switch: tuple[str, str] | None = None
 
 
 # Screen-lock services to probe, in order.  The freedesktop one comes first so
@@ -125,7 +135,7 @@ _SCREENSAVER_SERVICES = (
     _ScreensaverService(MATE_SCREENSAVER_BUS_NAME, MATE_SCREENSAVER_PATH, MATE_SCREENSAVER_IFACE,
                         _MATE_SCREENSAVER_INTROSPECTION),
     _ScreensaverService(XFCE_SCREENSAVER_BUS_NAME, XFCE_SCREENSAVER_PATH, XFCE_SCREENSAVER_IFACE,
-                        _XFCE_SCREENSAVER_INTROSPECTION),
+                        _XFCE_SCREENSAVER_INTROSPECTION, lock_switch=("xfce4-screensaver", "/lock/enabled")),
 )
 
 
@@ -556,6 +566,8 @@ class _ScreensaverThread(AsyncWorkerThread):
                 lock.cancel()
         if confirmed and active and self._service is not None and self._service.sets_locked_hint:
             confirmed = await self._session_is_locked()
+        if confirmed and active and self._service is not None and self._service.lock_switch is not None:
+            confirmed = await self._locking_is_on(*self._service.lock_switch)
         if (generation, revision) != (self._owner_generation, self._active_revision):
             return
         if not active:
@@ -586,6 +598,28 @@ class _ScreensaverThread(AsyncWorkerThread):
             await asyncio.sleep(0.1)
         log.warning("The screen is active, but the session is not locked")
         return False
+
+    async def _locking_is_on(self, channel: str, switch: str) -> bool:
+        """Whether Xfce's settings let the screen saver lock the screen."""
+        if self._bus is None:
+            return False
+        question = Message(destination=XFCONF_BUS_NAME, path=XFCONF_PATH, interface=XFCONF_IFACE,
+                           member="GetProperty", signature="ss", body=[channel, switch])
+        try:
+            reply = await asyncio.wait_for(self._bus.call(question), timeout=_CALL_TIMEOUT)
+        except Exception as e:
+            log.warning("Xfce did not say whether locking is turned on: %s",
+                        "timed out" if isinstance(e, TimeoutError) else e)
+            return False
+        if reply is not None and reply.error_name == XFCONF_NOT_SET:
+            return True
+        if reply is None or reply.message_type is not MessageType.METHOD_RETURN:
+            log.warning("Xfce did not say whether locking is turned on")
+            return False
+        if reply.body[0].value is not True:
+            log.warning("The screen is active, but locking is turned off in Xfce's screen saver settings")
+            return False
+        return True
 
     def confirm_lock(self) -> None:
         if self._proxy and self._loop:

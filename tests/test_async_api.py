@@ -885,6 +885,39 @@ class TestConfirmingALock:
 
         assert [s.bus_name for s in _SCREENSAVER_SERVICES if s.sets_locked_hint] == ["org.gnome.ScreenSaver"]
 
+    @staticmethod
+    def _xfconf(answer):
+        from dbus_fast import Message, MessageType, Variant
+
+        if isinstance(answer, str):
+            answer = Message(message_type=MessageType.ERROR, reply_serial=1, error_name=answer, signature="s",
+                             body=["no"])
+        elif isinstance(answer, bool | int):
+            answer = Message(message_type=MessageType.METHOD_RETURN, reply_serial=1, signature="v",
+                             body=[Variant("b" if isinstance(answer, bool) else "i", answer)])
+        return MagicMock(call=AsyncMock(side_effect=[answer]))
+
+    @pytest.mark.parametrize(("answer", "confirmed"), [
+        (True, True), (False, False), ("org.xfce.Xfconf.Error.PropertyNotFound", True),
+        ("org.freedesktop.DBus.Error.ServiceUnknown", False), (1, False), (OSError("gone"), False),
+        (TimeoutError(), False),
+    ], ids=["on", "off", "never set", "no xfconf", "not a switch", "bus fails", "no answer"])
+    def test_xfce_must_have_locking_turned_on(self, answer, confirmed) -> None:
+        """Xfce ignores Lock() without an error otherwise, and stays active with a blank screen."""
+        thread, events, calls = self._thread(service=4)
+        thread._bus = self._xfconf(answer)
+
+        asyncio.run(thread._do_confirm_lock())
+
+        assert calls == ["Lock", "GetActive"]
+        assert events == [("confirmed", confirmed)]
+        assert thread._bus.call.call_args.args[0].body == ["xfce4-screensaver", "/lock/enabled"]
+
+    def test_only_xfce_has_the_switch(self) -> None:
+        from usbguard_gui.screensaver import _SCREENSAVER_SERVICES
+
+        assert [s.bus_name for s in _SCREENSAVER_SERVICES if s.lock_switch] == ["org.xfce.ScreenSaver"]
+
 
 class TestScreensaverThreadRetry:
     """_ScreensaverThread must retry connecting while the session bus /

@@ -197,6 +197,10 @@ KDE Plasma can be set up to never ask for a password (`RequirePassword=false` in
 `kdeglobals`), which leaves the seconds after an idle lock open. The app cannot see either.
 In these cases disable the special HID treatment as described below.
 
+On Xfce you can turn locking off (*Enable Lock Screen* in the screen saver's settings). The app sees
+that and allows no keyboard by itself; it asks you. If the keyboard is your only input, choose
+*Allow Always* for it, or it stays blocked when it reconnects behind a blank screen.
+
 **A permanently blocked device never gets the automatic flow** — it is prompted like any
 other device, so a Block you recorded is never silently overridden behind a lock.
 
