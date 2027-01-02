@@ -387,9 +387,9 @@ class USBGuardTrayApp:
                     log.debug("DevicePolicyChanged: id=%d closing dialog (device now allowed)", device_id)
                     dialog.close()
                 # The wrapper clears the engine's pending sets and stops the
-                # deferred lock; the engine drops the cooldown and seeds its
-                # permanent-allow cache.  The two touch disjoint state, so
-                # running the cancellation first loses nothing.
+                # deferred lock; the engine drops the cooldown and checks its
+                # rules.  The two touch disjoint state, so running the
+                # cancellation first loses nothing.
                 self._cancel_pending_device(device_id)
                 self._engine.on_device_allowed(d, rule_id)
         except Exception as e:

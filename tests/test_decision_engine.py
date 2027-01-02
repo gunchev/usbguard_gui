@@ -436,7 +436,7 @@ class TestHIDWhenLockInhibited:
             {},
         )
 
-        # Device is not in _permanent_allow_hashes → lock is scheduled (after a
+        # No rule allows the device → lock is scheduled (after a
         # short delay so the warning notification can be read) but device stays
         # blocked until the lock completes.
         assert 1 in tray_app._engine._hid_pending_devices
@@ -471,11 +471,11 @@ class TestHIDWhenLockInhibited:
 class TestHIDPermanentlyAllowed:
     """Permanently allowed HID devices must NOT trigger screen lock.
 
-    The app caches hashes of permanent allow rules from the daemon's
-    policy (fetched on connect).  When a HID INSERT arrives, the device
-    hash is checked against this cache — if it matches, HID treatment is
-    skipped.
+    USBGuard reports the INSERT as blocked before it applies its rules.  The
+    app reads the same rules, so it can tell that the allow is on its way.
     """
+
+    ALLOW_RULE = _make_hid_device().raw_rule.replace("block", "allow", 1)
 
     def test_allowed_hid_skipped_when_target_allow(self, tray_app, fake_client, fake_screensaver, qtbot) -> None:
         """When target=ALLOW, the device is skipped entirely (existing behaviour)."""
@@ -490,10 +490,10 @@ class TestHIDPermanentlyAllowed:
         assert tray_app._engine._hid_pending_devices == set()
         assert fake_screensaver.lock_calls == 0
 
-    def test_allowed_hid_skipped_when_hash_in_cache(self, tray_app, fake_client, fake_screensaver, qtbot) -> None:
-        """A HID device whose hash matches _permanent_allow_hashes must not
-        trigger the screen lock, even though target=BLOCK."""
-        tray_app._engine._permanent_allow_hashes.add("abc123")
+    def test_allowed_hid_skipped_when_a_rule_allows_it(self, tray_app, fake_client, fake_screensaver, qtbot) -> None:
+        """A HID device that a permanent rule allows must not trigger the
+        screen lock, even though target=BLOCK."""
+        fake_client.list_rules_result.emit([(1, self.ALLOW_RULE)])
 
         fake_client.device_presence_changed.emit(
             1, 1, int(DeviceTarget.BLOCK),
@@ -507,28 +507,9 @@ class TestHIDPermanentlyAllowed:
         assert fake_screensaver.lock_calls == 0
         assert fake_client.apply_policy_calls == []
 
-    def test_allowed_hid_skipped_when_hash_in_cache_multiple(self, tray_app, fake_client, fake_screensaver,
-                                                             qtbot) -> None:
-        """Multiple hashes in the cache: matching device is skipped,
-        non-matching device still triggers lock."""
-        tray_app._engine._permanent_allow_hashes.add("abc123")
-        tray_app._engine._permanent_allow_hashes.add("xyz789")
-
-        fake_client.device_presence_changed.emit(
-            1, 1, int(DeviceTarget.BLOCK),
-            'block id 1234:abcd serial "" name "Test Keyboard" '
-            'hash "abc123" parent-hash "" via-port "1-1" '
-            'with-interface 03:00:00 with-connect-type hotplug',
-            {},
-        )
-
-        assert tray_app._engine._hid_pending_devices == set()
-        assert fake_screensaver.lock_calls == 0
-
-    def test_allowed_hid_without_hash_in_cache_triggers_lock(self, tray_app, fake_client, fake_screensaver,
-                                                             qtbot) -> None:
-        """A HID device whose hash is NOT in the cache triggers the lock."""
-        tray_app._engine._permanent_allow_hashes.add("other_hash")
+    def test_a_rule_for_another_device_does_not_stop_the_lock(self, tray_app, fake_client, fake_screensaver,
+                                                              qtbot) -> None:
+        fake_client.list_rules_result.emit([(1, self.ALLOW_RULE.replace("abc123", "other_hash"))])
 
         fake_client.device_presence_changed.emit(
             1, 1, int(DeviceTarget.BLOCK),
@@ -542,9 +523,9 @@ class TestHIDPermanentlyAllowed:
         qtbot.waitUntil(lambda: fake_screensaver.lock_calls == 1, timeout=8000)
 
     def test_allowed_hid_empty_hash_not_matched(self, tray_app, fake_client, fake_screensaver, qtbot) -> None:
-        """A device with an empty hash (malformed rule) must not be skipped
-        even if the cache has entries."""
-        tray_app._engine._permanent_allow_hashes.add("abc123")
+        """A device with an empty hash (malformed rule) must not pass for the
+        one that a rule allows."""
+        fake_client.list_rules_result.emit([(1, self.ALLOW_RULE)])
 
         fake_client.device_presence_changed.emit(
             1, 1, int(DeviceTarget.BLOCK),
@@ -558,7 +539,7 @@ class TestHIDPermanentlyAllowed:
         qtbot.waitUntil(lambda: fake_screensaver.lock_calls == 1, timeout=8000)
 
     def test_blocked_hid_device_still_triggers_lock(self, tray_app, fake_client, fake_screensaver, qtbot) -> None:
-        """Regression guard: a blocked HID device (not in cache) triggers the
+        """Regression guard: a blocked HID device (no allow rule) triggers the
         screen lock immediately."""
         fake_client.device_presence_changed.emit(
             2, 1, int(DeviceTarget.BLOCK),
@@ -571,39 +552,23 @@ class TestHIDPermanentlyAllowed:
         assert 2 in tray_app._engine._hid_pending_devices
         qtbot.waitUntil(lambda: fake_screensaver.lock_calls == 1, timeout=8000)
 
-    def test_cache_seeded_by_policy_changed_with_rule_id(self, tray_app, fake_client, fake_screensaver, qtbot) -> None:
-        """When DevicePolicyChanged fires with ALLOW and rule_id>0, the
-        device's hash is added to the cache for future insertions."""
-        fake_client.device_policy_changed.emit(
-            1,
-            int(DeviceTarget.BLOCK),
-            int(DeviceTarget.ALLOW),
-            'allow id 1234:abcd serial "" name "Test Keyboard" '
-            'hash "abc123" parent-hash "" via-port "1-1" '
-            'with-interface 03:00:00 with-connect-type hotplug',
-            5,
-            {},
-        )
+    @pytest.mark.parametrize(("rules", "rule_id", "asks"), [
+        ([], 5, True),
+        ([(5, ALLOW_RULE)], 5, False),
+        ([], 0, False),
+        ([], -1, False),
+    ], ids=["unknown-rule", "known-rule", "no-rule", "temporary-rule"])
+    def test_an_allow_by_an_unknown_rule_asks_for_the_rules(self, tray_app, fake_client, rules, rule_id: int,
+                                                            asks: bool) -> None:
+        """The next insertion is skipped only if the rules are up to date.
+        -1 is UINT32_MAX (a temporary rule) through the signed signal."""
+        fake_client.list_rules_result.emit(rules)
+        before = fake_client.list_rules_calls
 
-        assert "abc123" in tray_app._engine._permanent_allow_hashes
+        fake_client.device_policy_changed.emit(1, int(DeviceTarget.BLOCK), int(DeviceTarget.ALLOW),
+                                               self.ALLOW_RULE, rule_id, {})
 
-    @pytest.mark.parametrize("rule_id", [0, -1])
-    def test_cache_not_seeded_by_policy_changed_without_rule_id(self, tray_app, fake_client, fake_screensaver,
-                                                                qtbot, rule_id: int) -> None:
-        """PolicyChanged with ALLOW but a sentinel rule id must not seed the
-        cache.  -1 is UINT32_MAX (a temporary rule) through the signed signal."""
-        fake_client.device_policy_changed.emit(
-            1,
-            int(DeviceTarget.BLOCK),
-            int(DeviceTarget.ALLOW),
-            'allow id 1234:abcd serial "" name "Test Keyboard" '
-            'hash "abc123" parent-hash "" via-port "1-1" '
-            'with-interface 03:00:00 with-connect-type hotplug',
-            rule_id,
-            {},
-        )
-
-        assert "abc123" not in tray_app._engine._permanent_allow_hashes
+        assert fake_client.list_rules_calls - before == asks
 
 
 # ---------------------------------------------------------------------------
@@ -888,18 +853,62 @@ class TestRuleMatchSuppression:
         assert tray_app._engine._hid_pending_devices == {1}
         tray_app._hid_lock_timer.stop()
 
-    def test_a_failed_read_keeps_the_ruleset_and_the_allow_cache(self, tray_app, fake_client,
-                                                                 fake_screensaver) -> None:
+    def test_a_failed_read_keeps_the_ruleset(self, tray_app) -> None:
         deny = _make_hid_device(1).raw_rule
         allow = deny.replace("block ", "allow ", 1)
         self._ruleset(tray_app, [(1, deny), (2, allow)])
         assert tray_app._engine._ruleset == [(1, deny), (2, allow)]
-        assert "abc123" in tray_app._engine._permanent_allow_hashes
 
         tray_app._engine.on_list_rules_result(None)
 
         assert tray_app._engine._ruleset == [(1, deny), (2, allow)], "a failed read is not an empty ruleset"
-        assert "abc123" in tray_app._engine._permanent_allow_hashes, "the failure must not wipe the cache"
+
+    # --- a permanent allow: the daemon acts by itself, so the flow stays out --
+
+    ALLOW = _make_hid_device(1).raw_rule.replace("block ", "allow ", 1)
+    ELSEWHERE = ALLOW.replace('via-port "1-1"', 'via-port "1-2"')
+
+    def test_a_known_keyboard_on_another_port_takes_the_flow(self, tray_app, fake_client) -> None:
+        """Its rule names the old port, so the daemon blocks it: skipping it left it dead."""
+        self._ruleset(tray_app, [(1, self.ELSEWHERE)])
+
+        self._insert(fake_client, _make_hid_device(1).raw_rule)
+
+        assert tray_app._engine._hid_pending_devices == {1}
+        tray_app._hid_lock_timer.stop()
+
+    def test_a_known_keyboard_on_another_port_is_revoked_at_unlock(self, tray_app, fake_client,
+                                                                   fake_screensaver) -> None:
+        """A device can copy the identity of an allowed one, but not its port."""
+        self._ruleset(tray_app, [(1, self.ELSEWHERE)])
+        fake_screensaver._active = True
+        self._insert(fake_client, _make_hid_device(1).raw_rule)
+        assert fake_client.apply_policy_calls == [(1, DeviceTarget.ALLOW, Persistence.UNCHANGED)]
+
+        fake_screensaver._active = False
+        fake_screensaver.active_changed.emit(False)
+
+        assert fake_client.apply_policy_calls[1:] == [(1, DeviceTarget.BLOCK, Persistence.UNCHANGED)]
+        fake_client.list_devices_correlated.emit(fake_client.fetch_devices_calls[-1],
+                                                 [Device.from_dbus(1, self.ALLOW)])
+        assert fake_client.apply_policy_calls[2:] == [(1, DeviceTarget.BLOCK, Persistence.UNCHANGED)], (
+            "still live: the revoke is retried, not excused by the rule for the other port")
+
+    def test_an_allow_behind_an_unreadable_rule_is_not_known(self, tray_app, fake_client) -> None:
+        """The daemon may stop at the rule that this app cannot read."""
+        self._ruleset(tray_app, [(1, "block if localtime(00:00-12:00)"), (2, self.ALLOW)])
+
+        self._insert(fake_client, _make_hid_device(1).raw_rule)
+
+        assert tray_app._engine._hid_pending_devices == {1}
+        tray_app._hid_lock_timer.stop()
+
+    def test_an_allow_for_the_whole_model_skips_the_flow(self, tray_app, fake_client) -> None:
+        self._ruleset(tray_app, [(1, "allow id 1234:abcd")])
+
+        self._insert(fake_client, _make_hid_device(1).raw_rule)
+
+        assert tray_app._engine._hid_pending_devices == set()
 
     def test_an_empty_answer_really_clears_the_ruleset(self, tray_app) -> None:
         self._ruleset(tray_app, [(1, _make_hid_device(1).raw_rule)])
@@ -1445,7 +1454,7 @@ class TestLockedHidAllowsAreRevokedAtUnlock:
         assert [entry.number for entry in seen] == [1]
 
     def test_a_permanent_allow_is_not_revoked(self, tray_app, fake_client, fake_screensaver) -> None:
-        tray_app._engine._permanent_allow_hashes.add("abc123")
+        fake_client.list_rules_result.emit([(1, _make_hid_device().raw_rule.replace("block", "allow", 1))])
         self._insert_while_locked(fake_client, fake_screensaver)
         assert tray_app._engine._locked_allows == {}
 
@@ -2360,16 +2369,16 @@ class TestAntiLockoutBranch:
         assert not tray_app._hid_lock_timer.isActive()
         assert not show.called
 
-    def test_the_allow_precedes_the_permanent_cache_skip(self, tray_app, fake_client,
-                                                         fake_screensaver) -> None:
-        """Ordering pin: the hash-cache skip must not eat the locked-screen allow.
+    def test_the_allow_precedes_the_permanent_rule_skip(self, tray_app, fake_client,
+                                                        fake_screensaver) -> None:
+        """Ordering pin: the permanent-rule skip must not eat the locked-screen allow.
 
-        The cache check sits after the anti-lockout branch in
+        The rule check sits after the anti-lockout branch in
         _on_device_presence_changed.  A refactor that moved it first would
         let a whitelisted keyboard be skipped while the screen is locked,
         leaving it unable to type the password that unlocks the session.
         """
-        tray_app._engine._permanent_allow_hashes.add("aaa111")
+        fake_client.list_rules_result.emit([(1, self._RULE.replace("block", "allow", 1))])
         fake_screensaver._active = True
 
         fake_client.device_presence_changed.emit(
@@ -3070,34 +3079,8 @@ class TestTheHandbackWarningPromisesNothingItCannotKeep:
         assert not any(c.args[0] == HANDBACK_NOTICE_TITLE for c in show.call_args_list)
 
 
-class TestDecisionStateSources:
-    """The two signal feeds that decide before any prompt runs.
-
-    `_permanent_allow_hashes` decides whether a returning HID device is
-    skipped as already-whitelisted (app.py:485), and the permanent-write
-    failure is the only thing that tells the user a "permanent" choice
-    lasted until unplug.  Both arrive over client signals that no test had
-    ever emitted — the seeding path especially, since the whole cache was
-    being maintained untested.
-    """
-
-    _ALLOW = ('allow id 1234:abcd serial "" name "Camera" hash "camallow" '
-              'parent-hash "" via-port "1-1" with-interface 0e:01:00 with-connect-type "hotplug"')
-    _BLOCK = ('block id 1234:abcd serial "" name "Keyboard" hash "kbhash9" '
-              'parent-hash "" via-port "1-1" with-interface 03:00:00 with-connect-type "hotplug"')
-    _ALLOW_NO_HASH = 'allow id 1234:abcd serial "" name "NoHash" with-connect-type "hotplug"'
-
-    def test_allow_rule_hashes_seed_the_cache(self, tray_app, fake_client) -> None:
-        fake_client.list_rules_result.emit([(1, self._ALLOW), (2, self._BLOCK), (3, self._ALLOW_NO_HASH)])
-
-        assert tray_app._engine._permanent_allow_hashes == {"camallow"}
-
-    def test_a_fresh_result_replaces_the_stale_cache(self, tray_app, fake_client) -> None:
-        tray_app._engine._permanent_allow_hashes.add("gone")
-
-        fake_client.list_rules_result.emit([(1, self._ALLOW)])
-
-        assert tray_app._engine._permanent_allow_hashes == {"camallow"}
+class TestPermanentWriteFailure:
+    """It is the only thing that tells the user a "permanent" choice lasted until unplug."""
 
     def test_a_permanent_write_failure_announces_itself(self, tray_app, fake_client, mocker) -> None:
         show = mocker.patch.object(tray_app._tray, "showMessage")
@@ -3215,7 +3198,7 @@ class TestDecisionEngineStateOwnership:
         "_quarantined", "_denied_identities",
         "_ruleset", "_input_baseline",
         "_screensaver_pending_devices", "_pending_unlock_cycles",
-        "_next_unlock_cycle_id", "_permanent_allow_hashes",
+        "_next_unlock_cycle_id",
         "_lock_available", "_lock_state_confirmed",
     )
 
@@ -3235,7 +3218,6 @@ class TestDecisionEngineStateOwnership:
         assert engine._screensaver_pending_devices == set()
         assert engine._pending_unlock_cycles == {}
         assert engine._next_unlock_cycle_id == 0
-        assert engine._permanent_allow_hashes == set()
         assert engine._lock_available is True
         assert engine._lock_state_confirmed is False
 

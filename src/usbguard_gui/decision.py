@@ -8,7 +8,7 @@ from dataclasses import dataclass, replace
 from PyQt6.QtCore import QObject, pyqtSignal
 
 from usbguard_gui.dbus_client import USBGuardClient
-from usbguard_gui.device import Device, DeviceTarget, Persistence, enum_name, parse_device_rule, rule_matches_device
+from usbguard_gui.device import Device, DeviceTarget, Persistence, enum_name, rule_matches_device
 from usbguard_gui.gate import lock_gate_open
 from usbguard_gui.input_inventory import InputNode, read_input_inventory
 from usbguard_gui.screensaver import ScreensaverMonitor
@@ -205,7 +205,6 @@ class DecisionEngine(QObject):
         # Identities of HID devices that waited for the lock when the daemon went
         # away.  The automatic allow must not go to their old numbers.
         self._interrupted_hid: set[str] = set()
-        self._permanent_allow_hashes: set[str] = set()
         # The last-known ruleset in daemon order, or None before the first
         # successful read.  It is security state: a permanent deny rule above
         # a device suppresses the automatic HID flow.
@@ -410,7 +409,7 @@ class DecisionEngine(QObject):
             self._resolve_locked_allow_review(review, devices)
 
     def on_list_rules_result(self, rules: list[tuple[int, str]] | None) -> None:
-        """Rebuild the permanent-allow cache from a fresh ruleset snapshot.
+        """Remember a fresh ruleset snapshot.
 
         None means the read failed (daemon away or a D-Bus error): keep the
         last-known ruleset instead of treating the failure as "no rules".
@@ -420,11 +419,6 @@ class DecisionEngine(QObject):
             log.warning("Rules read failed -- keeping the last-known ruleset")
             return
         self._ruleset = list(rules)
-        self._permanent_allow_hashes.clear()
-        for _, rule_str in rules:
-            parsed = parse_device_rule(rule_str)
-            if parsed["rule"] == "allow" and parsed["hash"]:
-                self._permanent_allow_hashes.add(str(parsed["hash"]))
 
     def on_list_devices_result(self, devices: list[Device] | None) -> None:
         # Opportunistic HID safety net: a fresh snapshot taken while the screen
@@ -696,7 +690,7 @@ class DecisionEngine(QObject):
         daemon already allows permanently is not ours to revoke, so it is
         left out.
         """
-        if device.hash and device.hash in self._permanent_allow_hashes:
+        if self._is_permanently_allowed(device):
             return
         identity = dialog_identity(device)
         self._locked_allows[identity] = _LockedAllow(device.number, identity, device.via_port, unverified)
@@ -834,7 +828,7 @@ class DecisionEngine(QObject):
                 self._locked_allows.pop(identity, None)
                 continue
             if device.is_allowed():
-                if device.hash and device.hash in self._permanent_allow_hashes:
+                if self._is_permanently_allowed(device):
                     log.info("Device %s is kept by a permanent allow -- not revoking it", identity)
                     self._locked_allows.pop(identity, None)
                     continue
@@ -1001,6 +995,20 @@ class DecisionEngine(QObject):
             return verb in {"block", "reject"}
         return False
 
+    def _is_permanently_allowed(self, device: Device) -> bool:
+        """Does the daemon allow this device by itself, now or in a moment?
+
+        The first matching rule decides, as in the daemon.  Behind a rule that
+        cannot be read the answer is unknown and counts as no: a wrong yes
+        leaves a device blocked without a prompt, or live after the unlock
+        without a warning.
+        """
+        for _, rule_str in self._ruleset or ():
+            verdict = rule_matches_device(rule_str, device)
+            if verdict is not False:
+                return verdict is True and rule_str.split(None, 1)[0] == "allow"
+        return False
+
     def apply_pending_decision(self, device: Device) -> bool:
         """Replay a held decision; return True if it consumes this insertion.
 
@@ -1117,17 +1125,17 @@ class DecisionEngine(QObject):
         """React to a device becoming allowed by policy.
 
         Clears the prompt cooldown — an allow lets a later blocked insertion
-        prompt again — and seeds the permanent-allow cache so future
-        re-insertions skip HID treatment.  Cancelling pending work stays in
-        the app's `_cancel_pending_device` wrapper: only it knows when the
-        deferred-lock timer may stop.
+        prompt again — and asks for the rules again when they do not name the
+        one behind this allow, so that the next insertion skips HID treatment.
+        Cancelling pending work stays in the app's `_cancel_pending_device`
+        wrapper: only it knows when the deferred-lock timer may stop.
         """
         self._last_prompted_at.pop(dialog_identity(device), None)
-        # Seed the permanent-allow cache so future re-insertions skip
-        # HID treatment.  A permanent allow also settles any pending
-        # post-unlock review: the device is meant to stay.
-        if is_permanent_rule_id(rule_id) and device.hash:
-            self._permanent_allow_hashes.add(device.hash)
+        # A permanent allow also settles any pending post-unlock review: the
+        # device is meant to stay.
+        if is_permanent_rule_id(rule_id):
+            if not self._is_permanently_allowed(device):
+                self._client.list_rules()
             self._locked_allows.pop(dialog_identity(device), None)
             self._denied_identities.discard(quarantine_key(device))
         # A warning that the device is disabled is now wrong, unless the allow is
@@ -1227,8 +1235,8 @@ class DecisionEngine(QObject):
                     return
                 # Skip HID treatment for devices that are already whitelisted
                 # (matching a permanent allow rule from the daemon's policy).
-                if device.hash and device.hash in self._permanent_allow_hashes:
-                    log.debug("DevicePresenceChanged: id=%d skipped (permanent allow hash match)",
+                if self._is_permanently_allowed(device):
+                    log.debug("DevicePresenceChanged: id=%d skipped (the daemon's rules allow it)",
                               device.number)
                     return
                 self._hid_pending_devices.add(device.number)

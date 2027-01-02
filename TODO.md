@@ -153,14 +153,13 @@ Open findings of `docs/REVIEW-2026-11-15.md`; the details and the suggested fixe
 - [ ] **Recover after one failed `Lock()`** (finding 18). A single error or a lock slower than 5
       seconds turns the automatic HID flow off until the screen locker or the app restarts. Probe
       `GetActive` again on a timer.
-- [ ] **Startup race on the permanent-allow cache** (`docs/REVIEW-2026-11-15.md` finding 5).
-      The cache is empty until the first `list_rules` answer lands, so a device that arrives
-      first is treated as unknown; it also ignores rule order, is wiped when a rules read fails,
-      and keys on the device hash alone — a permanently allowed keyboard moved to another port
-      gets no reaction at all. It fails safe, but it is the KVM/dock case the app cares about.
-      Carried out of the 2026-10 refactor plan's out-of-scope list.
-      Fix: keep the ruleset and ask `rule_matches_device()` in rule order, treating an
-      undecidable rule as "not known".
+- [x] **Ask the rules, not a list of hashes, whether a keyboard is permanently allowed**
+      (`docs/REVIEW-2026-11-15.md` finding 5). The list ignored the port and the rule order. A
+      permanently allowed keyboard moved to another port got no reaction at all, and behind the lock
+      it was allowed without a record, so the unlock neither blocked it again nor warned.
+      **Fixed 2027-01-02:** the first matching rule decides, and an unreadable rule above it counts as
+      "not known". A device that arrives before the first rules answer is still unknown: it starts the
+      automatic flow, which the daemon's own allow cancels.
 - [ ] Polkit policy subpackages: `usbguard_gui-policy-open` (recommended default, all local console sessions) +
       `usbguard_gui-policy-strict` (wheel-only), mutual Conflicts, docs/INSTALL.md trade-off section, both rules kept in `rpm/`
       for non-RPM installs. No-policy mode = admin password per action (fail-closed, documented).
