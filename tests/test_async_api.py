@@ -1178,13 +1178,15 @@ class TestLogindThatDoesNotAnswer:
 
         assert changes == []
 
-    def test_the_setup_ends(self, monkeypatch) -> None:
+    @pytest.mark.parametrize("hangs", ["connect", "introspect"])
+    def test_the_setup_ends(self, hangs, monkeypatch) -> None:
         from usbguard_gui import screensaver
 
         monkeypatch.setattr(screensaver, "_PROBE_TIMEOUT", 0.05)
-        bus = MagicMock(introspect=lambda *_args: asyncio.sleep(3600))
-        monkeypatch.setattr(screensaver, "MessageBus",
-                            lambda **_kwargs: MagicMock(connect=AsyncMock(return_value=bus)))
+        bus = MagicMock(introspect=AsyncMock(return_value="<node/>"))
+        bus.connect = AsyncMock(return_value=bus)
+        setattr(bus, hangs, lambda *_args: asyncio.sleep(3600))
+        monkeypatch.setattr(screensaver, "MessageBus", lambda **_kwargs: bus)
         thread = screensaver._ScreensaverThread()
 
         asyncio.run(asyncio.wait_for(thread._setup_logind(), timeout=5))

@@ -328,7 +328,8 @@ class _ScreensaverThread(AsyncWorkerThread):
     async def _setup_logind(self) -> None:
         """Connect to logind for screen-lock inhibitor detection. Non-fatal."""
         try:
-            self._system_bus = await MessageBus(bus_type=BusType.SYSTEM).connect()
+            self._system_bus = await asyncio.wait_for(MessageBus(bus_type=BusType.SYSTEM).connect(),
+                                                      timeout=_PROBE_TIMEOUT)
             intro = await asyncio.wait_for(self._system_bus.introspect(LOGIN1_BUS_NAME, LOGIN1_PATH),
                                            timeout=_PROBE_TIMEOUT)
             logind_obj = self._system_bus.get_proxy_object(LOGIN1_BUS_NAME, LOGIN1_PATH, intro)
