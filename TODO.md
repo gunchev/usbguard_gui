@@ -93,7 +93,8 @@
       identical in both hosts — same `gate.py` calls, same ordering — and the shared test suite has to
       run against both, or the "proof" only proves the copy. Terminal-only hosts also lose the
       polkit-agent path and any notification surface, so scope it to the device list + action dialog.
-- [ ] Broader DE testing beyond the 1.0 targets: GNOME (with systray extension), LXDE, others.
+- [ ] Broader DE testing beyond the 1.0 targets: GNOME (with systray extension), LXDE, others, and the
+      confirmed lock on Cinnamon, MATE and light-locker.
 - [ ] Warn when an action would leave no local input device. **Warn, never forbid** — the app
       cannot see BMC/IPMI/serial console/SSH, so any hard prohibition is wrong for a real share
       of deployments (a network-only server with all local input permanently denied is a
@@ -135,7 +136,7 @@ Open findings of `docs/REVIEW-2026-11-15.md`; the details and the suggested fixe
 - [ ] **Finding 12:** the restart after a package update waits for the next event, and fails in
       the first 30 seconds of uptime.
 - [ ] **Finding 13:** some failures reach only the log, such as a decision that is made while the
-      daemon is away. **Fixed 2027-01-02:** a refused or failed live change is shown.
+      daemon is away. A refused or failed live change is shown since 2027-01-02.
 - [ ] **Finding 14:** a rolled-back permanent rule is restored at the end of the ruleset, where a
       broader rule may shadow it.
 - [ ] **Finding 15:** a device that changes its serial on every connect gets a new prompt each

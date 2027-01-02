@@ -209,7 +209,9 @@ those authorizations never mutate the permanent ruleset.
 
 Calls that follow a click carry D-Bus's `ALLOW_INTERACTIVE_AUTHORIZATION` flag.  Without it
 USBGuard has polkit refuse at once instead of asking for a password.  `UNCHANGED` calls are the
-app's own and do not carry it: behind the lock nobody could answer.
+app's own and do not carry it: behind the lock nobody could answer.  *Keep Once* is the one click
+that uses `UNCHANGED`.  It needs no flag, because its warning exists only after polkit let an allow
+of the same user through without a password.
 
 `Once` clears device-specific permanent rules before changing the live target. A
 failed clear emits `permanent_clear_failed`; its flag distinguishes a total failure
@@ -239,7 +241,7 @@ without a handler retain the client-only API used by their isolated tests.
 | Signal              | Parameters | Emitted by                                        |
 |---------------------|------------|---------------------------------------------------|
 | `connection_changed`| `bool`     | screen-locker service reachability (connect / loss / re-appearance via NameOwnerChanged) |
-| `active_changed`    | `bool`     | the chosen locker's ActiveChanged D-Bus signal, or its answer to `GetActive`; always after `connection_changed(True)` |
+| `active_changed`    | `bool`     | the chosen locker's ActiveChanged D-Bus signal, or its answer to `GetActive`; a lock always follows `connection_changed(True)`, an unlock can come before it |
 | `lock_confirmed`    | `bool`     | the answer to `confirm_lock()`: does the unlock need a password |
 | `inhibit_changed`   | `bool`     | logind ListInhibitors poll (idle-block mode)      |
 
