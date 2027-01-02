@@ -202,6 +202,9 @@ one, and asks `GetActive` after it. `on_lock_confirmed` is the only place that a
 - **GNOME also has to set logind's `LockedHint`**: its `Lock()` succeeds even when a setting or
   an account without a password prevents the lock. KDE sets the hint in the grace period too,
   and the others never set it, so it says nothing there.
+- **Xfce also has to have locking turned on** (`/lock/enabled` in the xfconf channel
+  `xfce4-screensaver`). With it off, `Lock()` does nothing and reports no error, and a blank
+  screen is still active.
 - **A screen that just became active gets two seconds.** KDE passes `Lock()` on as a signal to
   its greeter, and a greeter that is still starting is killed by it. KDE starts it again and
   the screen stays locked, but this is seen as a crash. The wait is skipped when the app
