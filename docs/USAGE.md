@@ -181,6 +181,9 @@ only-keyboard exemption above.
 **A permanently blocked device never gets the automatic flow** — it is prompted like any
 other device, so a Block you recorded is never silently overridden behind a lock.
 
+**A permanent allow covers the port that its rule names.** The same keyboard on another port is
+handled like a new one, because a device can copy another one's identity but not its port.
+
 **What the app cannot stop** (documented, not hidden): a device already allowed before the
 lock; a burst of keystrokes in the moment between your unlock and the app's block landing
 (persistent access is still removed); a perfect hardware proxy of your own keyboard. The
