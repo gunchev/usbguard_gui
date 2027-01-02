@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import signal
 import time
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -943,7 +944,7 @@ class TestPartialClearIsAnnouncedDifferently:
 
 
 class TestCatchAllRule:
-    """A rule without conditions decides for every unknown device, so the app is never asked."""
+    """A rule that matches every device decides for the unknown ones, so the app is never asked."""
 
     OWN = (1, 'allow id 1234:5678 serial "" name "Mouse" hash "h" parent-hash "p" via-port "1-1"')
 
@@ -985,6 +986,16 @@ class TestCatchAllRule:
 
         assert "GNOME" in show.call_args.args[1]
         assert "GNOME" in tray_app._tray.toolTip()
+
+    def test_the_warning_about_gnome_leads_to_the_instructions(self) -> None:
+        """The packages contain no docs directory, so a file name would lead nowhere."""
+        from usbguard_gui.ui_strings import CATCH_ALL_GNOME_WARNING
+
+        address = CATCH_ALL_GNOME_WARNING.split()[-1]
+        path, _, section = address.removeprefix("https://github.com/gunchev/usbguard_gui/blob/master/").partition("#")
+        document = Path(__file__).parents[1].joinpath(path).read_text()
+
+        assert section in [line.lstrip("# ").lower() for line in document.splitlines() if line.startswith("#")]
 
     def test_it_is_announced_once(self, tray_app, fake_client, show) -> None:
         for _ in range(2):

@@ -9,12 +9,12 @@ session D-Bus. The app runs as a system tray icon with tooltip showing connectio
 
 Click the tray icon to open the device list showing all connected USB devices. Click again to close.
 
-**A gray tray icon with a red cross means that USBGuard never asks about new devices.** Its
-rules then contain an `allow` or a `reject` without any condition, which decides for every
-device that no earlier rule matches: it is allowed at once, or removed at once and never
-listed. The protection against malicious keyboards described below is off too. The tooltip says
-which of the two it is, and a notification says it once after each start of the app. To be asked
-again, find the rule with `usbguard list-rules` and remove it with
+**A gray tray icon with a red cross means that USBGuard never asks about new devices.** Its rules
+then contain an `allow` or a `reject` that matches every device, such as a bare `allow` or `allow
+id *:*`. It decides for every device that no earlier rule matches: the device is allowed at once,
+or removed at once and never listed. The protection against malicious keyboards described below
+is off too. The tooltip says which of the two it is, and a notification says it once after each
+start of the app. To be asked again, find the rule with `usbguard list-rules` and remove it with
 `sudo usbguard remove-rule NUMBER`. On GNOME the rule comes back at every login: see *GNOME* in
 [INSTALL.md](INSTALL.md#gnome). The icon changes back when you open the device list or plug in a
 device. A `block` without conditions is fine: the app then asks.
@@ -198,8 +198,9 @@ KDE Plasma can be set up to never ask for a password (`RequirePassword=false` in
 In these cases disable the special HID treatment as described below.
 
 On Xfce you can turn locking off (*Enable Lock Screen* in the screen saver's settings). The app sees
-that and allows no keyboard by itself; it asks you. If the keyboard is your only input, choose
-*Allow Always* for it, or it stays blocked when it reconnects behind a blank screen.
+that and allows no keyboard by itself. It asks you, but behind a blank screen only after something
+else, such as a mouse, wakes the screen. **If the keyboard is your only input, choose *Allow Always*
+for it before that happens.** Otherwise it stays blocked when it reconnects behind a blank screen.
 
 **A permanently blocked device never gets the automatic flow** — it is prompted like any
 other device, so a Block you recorded is never silently overridden behind a lock.
