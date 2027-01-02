@@ -150,6 +150,7 @@ class TestScreensaverMonitorAsyncAPI:
                 connected = pyqtSignal(bool)
                 active_changed = pyqtSignal(bool)
                 inhibit_changed = pyqtSignal(bool)
+                lock_confirmed = pyqtSignal(bool)
 
                 def start(self):
                     pass
@@ -244,6 +245,7 @@ class TestScreensaverConnectionState:
                 connected = pyqtSignal(bool)
                 active_changed = pyqtSignal(bool)
                 inhibit_changed = pyqtSignal(bool)
+                lock_confirmed = pyqtSignal(bool)
 
                 def start(self):
                     pass
@@ -561,6 +563,206 @@ class TestScreensaverRecoversAfterAFailedCall:
         asyncio.run(thread._do_lock())
 
         assert events[-1] == ("connected", True)
+
+
+class TestConfirmingALock:
+    """An active screen is turned into a real lock before anyone relies on it."""
+
+    @staticmethod
+    def _thread(*, active_for: float = 60.0, active: bool = True, service: int = 0, lock=None, get_active=None):
+        """A worker whose screen became active `active_for` seconds ago."""
+        from usbguard_gui.screensaver import _SCREENSAVER_SERVICES, _ScreensaverThread
+
+        thread = _ScreensaverThread()
+        thread._service = _SCREENSAVER_SERVICES[service]
+        calls: list[str] = []
+
+        async def call_lock(*args):
+            calls.append("Lock")
+            if lock is not None:
+                await lock()
+
+        async def call_get_active():
+            calls.append("GetActive")
+            return active if get_active is None else await get_active()
+
+        thread._proxy = MagicMock(call_lock=call_lock, call_get_active=call_get_active)
+        thread._on_active_changed(True)
+        thread._active_since -= active_for
+        events: list[tuple[str, bool]] = []
+        thread.connected.connect(lambda value: events.append(("connected", value)))
+        thread.active_changed.connect(lambda value: events.append(("active", value)))
+        thread.lock_confirmed.connect(lambda value: events.append(("confirmed", value)))
+        return thread, events, calls
+
+    def test_the_lock_is_asked_for_before_the_state(self) -> None:
+        """The answer to GetActive then proves that Lock() was handled."""
+        thread, events, calls = self._thread()
+
+        asyncio.run(thread._do_confirm_lock())
+
+        assert calls == ["Lock", "GetActive"]
+        assert events == [("confirmed", True)]
+
+    def test_a_confirmed_lock_is_not_asked_for_again(self) -> None:
+        thread, events, calls = self._thread()
+
+        asyncio.run(thread._do_confirm_lock())
+        asyncio.run(thread._do_confirm_lock())
+
+        assert calls == ["Lock", "GetActive", "GetActive"]
+        assert events == [("confirmed", True)] * 2
+
+    def test_the_apps_own_lock_needs_no_second_one(self) -> None:
+        """Otherwise the new keyboard misses the first letters of the password."""
+        thread, events, calls = self._thread()
+        thread._on_active_changed(False)
+        asyncio.run(thread._do_lock())
+        thread._on_active_changed(True)
+        calls.clear()
+        events.clear()
+
+        asyncio.run(thread._do_confirm_lock())
+
+        assert calls == ["GetActive"]
+        assert events == [("confirmed", True)]
+
+    def test_an_idle_lock_after_a_failed_one_is_not_the_apps_own(self) -> None:
+        thread, _events, calls = self._thread(lock=AsyncMock(side_effect=OSError("busy")))
+        thread._on_active_changed(False)
+        asyncio.run(thread._do_lock())
+        thread._on_active_changed(True)
+        thread._active_since -= 60
+        calls.clear()
+
+        asyncio.run(thread._do_confirm_lock())
+
+        assert calls == ["Lock", "GetActive"]
+
+    def test_a_new_activation_is_confirmed_anew(self) -> None:
+        thread, _events, calls = self._thread()
+        asyncio.run(thread._do_confirm_lock())
+        thread._on_active_changed(False)
+        thread._on_active_changed(True)
+        thread._active_since -= 60
+        calls.clear()
+
+        asyncio.run(thread._do_confirm_lock())
+
+        assert calls == ["Lock", "GetActive"]
+
+    def test_a_locker_that_never_answers_lock_is_confirmed(self) -> None:
+        """Older MATE locks and sends no reply."""
+        thread, events, _calls = self._thread(lock=lambda: asyncio.sleep(3600))
+
+        asyncio.run(asyncio.wait_for(thread._do_confirm_lock(), timeout=5))
+
+        assert events == [("confirmed", True)]
+
+    def test_a_refused_lock_is_not_confirmed(self) -> None:
+        thread, events, _calls = self._thread(lock=AsyncMock(side_effect=DBusError("org.example.Error", "no")))
+
+        asyncio.run(thread._do_confirm_lock())
+
+        assert events == [("confirmed", False)]
+
+    def test_a_screen_that_just_became_active_gets_time(self, monkeypatch) -> None:
+        import time
+
+        monkeypatch.setattr("usbguard_gui.screensaver._LOCK_SETTLE_TIME", 0.3)
+        sent: list[float] = []
+
+        async def lock():
+            sent.append(time.monotonic())
+
+        thread, events, _calls = self._thread(active_for=0, lock=lock)
+
+        asyncio.run(thread._do_confirm_lock())
+
+        assert sent[0] - thread._active_since >= 0.2
+        assert events == [("confirmed", True)]
+
+    def test_an_unlock_while_waiting_never_locks_again(self, monkeypatch) -> None:
+        """The user came back: asking now would lock the screen in their face."""
+        monkeypatch.setattr("usbguard_gui.screensaver._LOCK_SETTLE_TIME", 0.3)
+        thread, events, calls = self._thread(active_for=0)
+
+        async def unlock_meanwhile():
+            confirm = asyncio.ensure_future(thread._do_confirm_lock())
+            await asyncio.sleep(0.1)
+            thread._on_active_changed(False)
+            await confirm
+
+        asyncio.run(unlock_meanwhile())
+
+        assert calls == []
+        assert events == [("active", False)]
+
+    def test_an_unlocked_screen_is_never_locked(self) -> None:
+        """The request can cross an unlock that the GUI has not seen yet."""
+        thread, events, calls = self._thread()
+        thread._on_active_changed(False)
+        events.clear()
+
+        asyncio.run(thread._do_confirm_lock())
+
+        assert (calls, events) == ([], [])
+
+    def test_a_change_during_the_question_outranks_the_answer(self) -> None:
+        thread, events, _calls = self._thread()
+
+        async def unlock_then_answer():
+            thread._on_active_changed(False)
+            return True
+
+        thread._proxy.call_get_active = unlock_then_answer
+        asyncio.run(thread._do_confirm_lock())
+
+        assert events == [("active", False)]
+
+    def test_a_missed_unlock_is_reported(self) -> None:
+        thread, events, _calls = self._thread(active=False)
+
+        asyncio.run(thread._do_confirm_lock())
+
+        assert events == [("active", False)]
+
+    def test_a_locker_that_does_not_answer_is_a_failure(self) -> None:
+        """The main loop asks it again, and the keyboard keeps waiting."""
+        thread, events, _calls = self._thread(get_active=AsyncMock(side_effect=TimeoutError()))
+
+        asyncio.run(thread._do_confirm_lock())
+
+        assert events == [("connected", False)]
+        assert thread._probe_at is not None
+
+    @staticmethod
+    def _logind(*answers):
+        from dbus_fast import Message, MessageType, Variant
+
+        replies = [answer if isinstance(answer, Exception) else
+                   Message(message_type=MessageType.METHOD_RETURN, reply_serial=1, signature="v",
+                           body=[Variant("b", answer)]) for answer in answers]
+        return MagicMock(call=AsyncMock(side_effect=replies))
+
+    @pytest.mark.parametrize(("answers", "confirmed"), [
+        ([True], True), ([False, True], True), ([False] * 50, False), ([OSError("gone")], False), (None, False),
+    ], ids=["locked", "locked late", "never locked", "logind fails", "no logind"])
+    def test_gnome_needs_the_locked_hint(self, answers, confirmed, monkeypatch) -> None:
+        """GNOME's Lock() also succeeds when a setting prevents the lock."""
+        monkeypatch.setattr("usbguard_gui.screensaver._LOCKED_HINT_TIMEOUT", 0.3)
+        thread, events, _calls = self._thread(service=1)
+        thread._system_bus = None if answers is None else self._logind(*answers)
+
+        asyncio.run(thread._do_confirm_lock())
+
+        assert events == [("confirmed", confirmed)]
+
+    def test_only_gnome_is_asked_for_the_hint(self) -> None:
+        """The other lockers never set it, or set it in a grace period too."""
+        from usbguard_gui.screensaver import _SCREENSAVER_SERVICES
+
+        assert [s.bus_name for s in _SCREENSAVER_SERVICES if s.sets_locked_hint] == ["org.gnome.ScreenSaver"]
 
 
 class TestScreensaverThreadRetry:

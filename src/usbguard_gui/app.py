@@ -178,6 +178,7 @@ class USBGuardTrayApp:
         self._screensaver.active_changed.connect(self._engine.on_screensaver_locked)
         self._screensaver.active_changed.connect(self._on_screen_active_changed)
         self._screensaver.connection_changed.connect(self._engine.on_lock_availability_changed)
+        self._screensaver.lock_confirmed.connect(self._engine.on_lock_confirmed)
         self._engine.show_dialog.connect(self._show_device_dialog)
         self._engine.quarantine_opened.connect(self._on_quarantine_opened)
         self._engine.quarantine_updated.connect(self._on_quarantine_updated)

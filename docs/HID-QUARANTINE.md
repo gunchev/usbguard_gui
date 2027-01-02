@@ -38,14 +38,13 @@ desktop unlocks without one — KDE's grace period, blanking without lock, lock-
 the armed device's own keypress can end the lock, and the exemption would fire on the
 attacker's device. Three things cover this:
 
+- nothing is allowed before the locker confirms a real lock (§3.8);
 - the exemption is denied for *unverified* cycles (enumeration failures, see §3.4);
-- finding 3 ("screensaver active" ≠ "password required") is a separate 1.0 release blocker
-  with per-desktop verification planned;
 - post-1.0, PAM-lite (`docs/pam-lite.md`) supplies the "a password unlock happened" signal,
   which makes the exemption airtight.
 
-Nothing else in this design depends on A10: arming, the confirm flow, rule-match suppression
-and the quarantine warning all hold without it.
+Nothing else in this design depends on A10: the prompt, rule-match suppression and the
+quarantine warning all hold without it.
 
 **Hardware-verified enumeration facts (2026-11-16, this repo's dev machine).** Every input
 device the kernel knows is listed under `/sys/class/input/` with world-readable `name`,
@@ -67,7 +66,7 @@ only *live* inputs for free.
 | HID treatment default | ON (the shipped default). |
 | Insert while unlocked, another live input present | Confirm prompt (~16 s countdown), no auto-lock, nothing armed; timeout applies nothing (fail-closed). |
 | Insert while unlocked, might be the only input | Notice, 5 s, screen locks, allow behind the lock; armed at insert. |
-| Insert while locked | Auto-allowed only if it might be the only live keyboard (kernel input check, §3.4); otherwise deferred and prompted at unlock. Enumeration failure: arm anyway (anti-lockout outranks verification), mark the cycle unverified. |
+| Insert while locked | Auto-allowed only behind a confirmed lock (§3.8) and if it might be the only live keyboard (kernel input check, §3.4); otherwise deferred and prompted at unlock. Enumeration failure: arm anyway (anti-lockout outranks verification), mark the cycle unverified. |
 | At unlock | Block armed devices **first**, then: exempt if the device owns the only live keyboard, no baseline keyboard vanished, and the cycle is verified; otherwise the persistent warning. |
 | Quarantine warning | Persistent window, no timeout, no Escape, no default Allow; Keep Once (default) / Keep Always / Block Always; buttons disabled until the block is confirmed; plain text for every device-supplied string; replug recovery, only with no other live input and no permanent block rule, with a port-change notice. |
 | Block durability | Rule match: the flow consults the ruleset in rule order before running; a matching permanent block rule suppresses it — the device prompts instead, never silently. Requires the last-known-ruleset behaviour on failed reads (finding 10). |
@@ -92,10 +91,9 @@ temporarily allowed.
 and the current inventory (§3.4). If any other live keyboard exists, the device is **not**
 allowed behind the lock: it is deferred and prompted at unlock, together with the other
 devices that connected during the absence. Only when the new device might be the only
-keyboard is it auto-allowed immediately, so the user can type the password with it. Either
-way the engine arms the allowed one at insert — the identity is only fully known there, and
-a device that goes pending but is unplugged before the lock fires sends no allow and arms
-nothing.
+keyboard is it auto-allowed, as soon as the locker confirms the lock (§3.8), so the user can
+type the password with it. Either way the engine arms the device when it allows it: one that
+is unplugged before that sends no allow and arms nothing.
 
 **Unlock** (`on_screensaver_unlocked`, ahead of the non-HID deferral handling). Every armed
 device still present is blocked first, before any prompt or notice can be answered — until
@@ -185,6 +183,33 @@ field data demands it. Upstream asks to pursue: KDE kscreenlocker `AboutToUnlock
 the freedesktop ScreenSaver spec; GNOME Shell; wayland-protocols `ext-session-lock-v1`.
 The end-state worth driving toward: lockers report unlock early, and usbguard itself grows
 lock-aware temporary allows — enforced app-independently, for every frontend.
+
+### 3.8 Confirming the lock (finding 3)
+
+"Active" is not "locked". In KDE's grace period after an idle lock, any key ends the lock;
+the other lockers can blank the screen first and lock it later; GNOME can show its lock
+screen without locking. A keyboard allowed then would open the session with its first key.
+
+So all three places that allow a device behind the lock (the pending one at lock, an insert
+while locked, the snapshot safety net) only queue it and call `confirm_lock()`. The locker
+thread then sends `Lock()`, which ends a grace period and turns a blank screen into a locked
+one, and asks `GetActive` after it. `on_lock_confirmed` is the only place that allows.
+
+- **The answer to `Lock()` is not awaited**, because MATE before 1.28.1 never sends one. D-Bus
+  keeps the order of the calls, so an answer to `GetActive` means that `Lock()` was handled.
+- **GNOME also has to set logind's `LockedHint`**: its `Lock()` succeeds even when a setting or
+  an account without a password prevents the lock. KDE sets the hint in the grace period too,
+  and the others never set it, so it says nothing there.
+- **A screen that just became active gets two seconds.** KDE passes `Lock()` on as a signal to
+  its greeter, and a greeter that is still starting is killed by it. KDE starts it again and
+  the screen stays locked, but this is seen as a crash. The wait is skipped when the app
+  itself asked for the lock a moment ago: that one has no grace period, and the owner is
+  about to type.
+- **Not confirmed**: the device is deferred to the unlock prompt. **No answer**: it stays
+  blocked and waits; the locker is asked again every 5 seconds, and an unlock prompts for it.
+
+Checked against the real KDE Plasma 6.8.4 locker in an isolated session. The other lockers
+were checked by reading their source and against stand-ins only.
 
 ## 4. What a rogue device can and cannot do
 
@@ -285,8 +310,8 @@ The enumeration trusts the kernel; the kernel trusts only the bus topology.
 9. **Multiple HID inserted behind the lock with no other input.** The first arms (only
    keyboard); the second sees "another keyboard exists" → deferred. At most one unverified
    keyboard is live behind a lock.
-10. **Passwordless unlock** (A10 broken). Unverified-cycle rules and the warning fallback
-    apply; per-desktop verification is finding 3's release-blocker work.
+10. **Passwordless unlock** (A10 broken). A grace period and a blank screen are turned into a
+    real lock before anything is allowed (§3.8). What is left is in §7.
 11. **Held Allow on a HID device** (clicked while the device was off the bus). Still handed
     to the lock-first flow, never applied directly outside the lock — unchanged.
 12. **Device-supplied strings.** Rendered as plain text in the warning and the prompt; no
@@ -321,9 +346,13 @@ The enumeration trusts the kernel; the kernel trusts only the bus topology.
   not. Shrunk by the arming rule (a machine with another keyboard never arms a stranger);
   open on only-keyboard machines and passwordless lockers. PAM-lite (post-1.0) closes it.
 - **Inline hardware proxy.** §4 — undetectable at any software layer.
-- **Passwordless/grace-period unlock** (A10, finding 3) — the exemption's inference breaks;
-  the warning fallback and the unverified-cycle rule carry it until per-desktop semantics
-  are verified.
+- **KDE set to never require a password** (`RequirePassword=false`) — the locker reports an
+  ordinary lock and offers no way to ask. A planted keyboard can open the session, and the
+  exemption then keeps it allowed. `docs/USAGE.md` tells these users to disable the treatment.
+- **KDE with the `lock_screen` action forbidden** (`kdeglobals`, set by an administrator) —
+  `Lock()` reports success and does nothing, so an idle lock keeps its grace period.
+- **light-locker shows its greeter about a second after `Lock()`** — a keyboard allowed in that
+  second types into a session that is covered but not locked yet.
 - **App restart** — in-memory quarantine lost (§6.8).
 - **Daemon down at unlock** — the block cannot be applied until reconnect; surfaced, not
   silent.

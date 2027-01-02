@@ -234,6 +234,7 @@ without a handler retain the client-only API used by their isolated tests.
 |---------------------|------------|---------------------------------------------------|
 | `connection_changed`| `bool`     | screen-locker service reachability (connect / loss / re-appearance via NameOwnerChanged) |
 | `active_changed`    | `bool`     | the chosen locker's ActiveChanged D-Bus signal    |
+| `lock_confirmed`    | `bool`     | the answer to `confirm_lock()`: does the unlock need a password |
 | `inhibit_changed`   | `bool`     | logind ListInhibitors poll (idle-block mode)      |
 
 While `connection_changed` is `False` (screen locking unavailable), the

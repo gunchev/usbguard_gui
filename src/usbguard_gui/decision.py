@@ -443,24 +443,9 @@ class DecisionEngine(QObject):
             if self._settings.disable_hid_treatment() or not lock_gate_open(self._lock_available):
                 self._defer_pending_hid(prompt_now=False)
                 return
-            pending_ids = self._hid_pending_devices
-            self._hid_pending_devices = set()
-            inventory = read_input_inventory()
-            by_number = {d.number: d for d in devices}
-            armed = bool(self._locked_allows)
-            for device_number in pending_ids:
-                device = by_number.get(device_number)
-                if device is None:
-                    continue
-                if armed or not self._armed_device_may_be_only_keyboard(device, inventory):
-                    log.info("HID device %d is not the first possible only-keyboard -- deferring it",
-                             device_number)
-                    self._screensaver_pending_devices.add(dialog_identity(device))
-                    continue
-                self._client.apply_device_policy(device_number, DeviceTarget.ALLOW,
-                                                 persistence=Persistence.UNCHANGED)
-                self._remember_auto_allow(device, unverified=inventory is None)
-                armed = True
+            present = {d.number for d in devices}
+            self._hid_pending_devices &= present
+            self._allow_behind_lock()
 
     def cancel_pending_device(self, device: Device) -> None:
         """Invalidate deferred work and outstanding snapshots for one incarnation."""
@@ -893,27 +878,39 @@ class DecisionEngine(QObject):
                      "unlock prompt")
             self._defer_pending_hid(prompt_now=False)
             return
-        if not self._hid_pending_devices:
-            return
+        self._allow_behind_lock()
 
-        pending_ids = list(self._hid_pending_devices)
+    def _allow_behind_lock(self) -> None:
+        """Have the locker confirm a real lock for the waiting keyboards.
+
+        The allow follows in `on_lock_confirmed`.  Without an answer they are
+        prompted for at unlock.
+        """
+        if self._hid_pending_devices:
+            self._hid_lock_due = True
+            self._screensaver.confirm_lock()
+
+    def on_lock_confirmed(self, confirmed: bool) -> None:
+        """Allow one waiting keyboard, now that the unlock needs a password."""
+        if not self._hid_pending_devices or not self._screensaver.active:
+            return
+        if not confirmed or self._settings.disable_hid_treatment() or not lock_gate_open(self._lock_available):
+            self._defer_pending_hid(prompt_now=False)
+            return
+        devices = [device for number, device in self._hid_pending_info.items() if number in self._hid_pending_devices]
         self._hid_pending_devices = set()
+        self._hid_pending_info.clear()
+        inventory = read_input_inventory()
         armed = bool(self._locked_allows)
-        for device_number in pending_ids:
-            device = self._hid_pending_info.pop(device_number, None)
-            if armed or (device is not None
-                         and not self._armed_device_may_be_only_keyboard(device, self._input_baseline)):
-                log.info("HID device %d is not the first possible only-keyboard -- deferring it",
-                         device_number)
-                if device is not None:
-                    self._screensaver_pending_devices.add(dialog_identity(device))
+        for device in devices:
+            if armed or not self._armed_device_may_be_only_keyboard(device, inventory):
+                log.info("HID device %d is not the first possible only-keyboard -- deferring it to the unlock "
+                         "prompt", device.number)
+                self._screensaver_pending_devices.add(dialog_identity(device))
                 continue
-            self._client.apply_device_policy(device_number, DeviceTarget.ALLOW, persistence=Persistence.UNCHANGED)
+            self._client.apply_device_policy(device.number, DeviceTarget.ALLOW, persistence=Persistence.UNCHANGED)
+            self._remember_auto_allow(device, unverified=inventory is None or self._input_baseline is None)
             armed = True
-            if device is not None:
-                identity = dialog_identity(device)
-                self._locked_allows[identity] = _LockedAllow(
-                    device_number, identity, device.via_port, unverified=self._input_baseline is None)
 
     def on_lock_availability_changed(self, available: bool) -> None:
         """Track lock availability; notice the user on the first confirmed
@@ -1226,19 +1223,11 @@ class DecisionEngine(QObject):
             hid_special_treatment = False
         if hid_special_treatment:
             if self._screensaver.active:
-                inventory = read_input_inventory()
-                if self._locked_allows or not self._armed_device_may_be_only_keyboard(device, inventory):
-                    log.info("HID device %d inserted while locked, but another keyboard is live or "
-                             "one is already armed -- deferring it to the unlock prompt", device.number)
-                else:
-                    log.info(
-                        "HID device %d inserted while screen locked, allowing temporarily so it can unlock",
-                        device.number,
-                    )
-                    self._client.apply_device_policy(device.number, DeviceTarget.ALLOW,
-                                                     persistence=Persistence.UNCHANGED)
-                    self._remember_auto_allow(device, unverified=inventory is None)
-                    return
+                log.info("HID device %d inserted while the screen is locked", device.number)
+                self._hid_pending_devices.add(device.number)
+                self._hid_pending_info[device.number] = device
+                self._allow_behind_lock()
+                return
             else:
                 # Unlocked: if another live input can answer a prompt, the user
                 # is at the machine and there is nothing to lock for.
