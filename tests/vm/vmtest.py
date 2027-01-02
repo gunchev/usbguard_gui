@@ -503,7 +503,8 @@ def gnome_rule(case: Case) -> None:
     time.sleep(1)
     case.picture("warning")
     case.vm.ssh(f"systemctl --global mask {GNOME_USB_SERVICE}")
-    case.user(f"systemctl --user daemon-reload; systemctl --user stop {GNOME_USB_SERVICE}")
+    stopped = case.user(f"systemctl --user daemon-reload && systemctl --user stop {GNOME_USB_SERVICE} && echo stopped")
+    case.check("the service can be stopped", stopped.strip() == "stopped")
     case.vm.ssh("systemctl restart usbguard")
     time.sleep(3)
     case.check("the commands in docs/INSTALL.md remove the rule", not rule_exists())
@@ -553,8 +554,16 @@ def command_check(_options: argparse.Namespace) -> int:
                 if shutil.which(tool) is None]
     if not FEDORA_KEY.exists():
         problems.append("Fedora's key is missing: sudo dnf install distribution-gpg-keys")
-    if not os.access("/dev/kvm", os.R_OK | os.W_OK):
-        problems.append("/dev/kvm cannot be used: turn on virtualization in the firmware setup")
+    if not Path("/dev/kvm").exists():
+        problems.append("/dev/kvm is missing: turn on virtualization in the firmware setup")
+    elif not os.access("/dev/kvm", os.R_OK | os.W_OK):
+        problems.append("/dev/kvm is not accessible for this user: sudo usermod -aG kvm $USER, then log in again")
+    spec = (REPO / "rpm/usbguard_gui.spec.in").read_text()
+    for needed in re.findall(r"(?m)^BuildRequires:\s*(\S+)", spec):
+        if subprocess.run(["rpm", "-q", "--quiet", "--whatprovides", needed]).returncode:
+            problems.append(f"{needed} is missing: sudo dnf install '{needed}'")
+    if os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE") < 15e9:
+        problems.append("the three VMs use 12 GB of memory, and this computer has less than 16 GB")
     STATE.mkdir(parents=True, exist_ok=True)
     if not (STATE / "lxqt.qcow2").exists() and shutil.disk_usage(STATE).free < 20e9:
         problems.append(f"{STATE} has less than 20 GB of free space")
@@ -670,7 +679,7 @@ def _build_packages() -> Path:
 
 def command_install(_options: argparse.Namespace) -> int:
     """Build the packages from the last commit and install them in every VM."""
-    if subprocess.run(["git", "-C", str(REPO), "status", "--porcelain", "-uno"], capture_output=True).stdout:
+    if subprocess.run(["git", "-C", str(REPO), "status", "--porcelain"], capture_output=True).stdout:
         say("WARNING: uncommitted changes are not tested; commit them first")
     rpms = _build_packages()
     bundle = STATE / "build/bundle.tar"
