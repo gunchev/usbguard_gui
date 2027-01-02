@@ -16,33 +16,35 @@ from PyQt6.QtWidgets import QApplication, QMenu, QMessageBox, QSystemTrayIcon
 import usbguard_gui
 from usbguard_gui.dbus_client import USBGuardClient
 from usbguard_gui.decision import NOTIFY_WARNING, DecisionEngine, QuarantineEntry, QuarantineKey, dialog_identity
-from usbguard_gui.device import Device, DeviceTarget, Persistence, PresenceEvent, enum_name
+from usbguard_gui.device import Device, DeviceTarget, Persistence, PresenceEvent, catch_all_target, enum_name
 from usbguard_gui.device_dialog import DEFAULT_TIMEOUT, DeviceActionDialog, QuarantineDialog
 from usbguard_gui.device_list import DeviceListWindow
 from usbguard_gui.screensaver import ScreensaverMonitor
 from usbguard_gui.settings import Settings, SettingsProtocol
-from usbguard_gui.ui_strings import BROADER_RULE_NOTICE_TITLE, DEVICE_BRING_UP_NOTICE_TITLE, \
-    DEVICE_INSERTED_NOTICE_TITLE, MESSAGE_BOX_TITLE, PERMANENT_RULE_NOT_SAVED_NOTICE_TITLE, \
-    TEMP_DECISION_NOT_APPLIED_NOTICE_TITLE, TEMP_DECISION_PARTLY_CHANGED_NOTICE_TITLE
+from usbguard_gui.ui_strings import BROADER_RULE_NOTICE_TITLE, CATCH_ALL_NOTICE_TITLE, CATCH_ALL_WARNINGS, \
+    DEVICE_BRING_UP_NOTICE_TITLE, DEVICE_INSERTED_NOTICE_TITLE, MESSAGE_BOX_TITLE, \
+    PERMANENT_RULE_NOT_SAVED_NOTICE_TITLE, TEMP_DECISION_NOT_APPLIED_NOTICE_TITLE, \
+    TEMP_DECISION_PARTLY_CHANGED_NOTICE_TITLE
 
 log = logging.getLogger(__name__)
 
-# SVG bundled in the source tree for dev-mode runs (make run).
-_DEV_SVG = Path(__file__).parent.parent.parent / "rpm" / "usbguard_gui.svg"
+# SVGs in the source tree for dev-mode runs (make run).
+_DEV_ICONS = Path(__file__).parent.parent.parent / "rpm"
 
 
-def _app_icon() -> QIcon:
-    """Return the application icon.
+def _app_icon(name: str) -> QIcon:
+    """Return one of the application's icons.
 
     Installed: picked up from the hicolor theme (put there by the RPM).
-    Dev (make run): loaded directly from rpm/usbguard_gui.svg in the source tree.
+    Dev (make run): loaded directly from rpm/ in the source tree.
     Fallback: generic drive-removable-media theme icon.
     """
-    icon = QIcon.fromTheme("usbguard_gui")
+    icon = QIcon.fromTheme(name)
     if not icon.isNull():
         return icon
-    if _DEV_SVG.exists():
-        return QIcon(str(_DEV_SVG))
+    dev_svg = _DEV_ICONS / f"{name}.svg"
+    if dev_svg.exists():
+        return QIcon(str(dev_svg))
     return QIcon.fromTheme("drive-removable-media")
 
 
@@ -124,8 +126,11 @@ class USBGuardTrayApp:
         self._connect_client_signals()
 
     def _setup_tray(self) -> None:
-        self._tray = QSystemTrayIcon(_app_icon(), self._app)
-        self._tray.setToolTip("USBGuard GUI — connecting...")
+        self._tray = QSystemTrayIcon(_app_icon("usbguard_gui"), self._app)
+        self._connection_status = "connecting..."
+        self._catch_all_warning = ""
+        self._catch_all_announced = False
+        self._update_tooltip()
 
         menu = QMenu()
         self._action_show = QAction("Show Devices")
@@ -155,6 +160,29 @@ class USBGuardTrayApp:
         self._tray.setContextMenu(menu)
         self._tray.activated.connect(self._on_tray_activated)
         self._tray.show()
+
+    def _update_tooltip(self) -> None:
+        self._tray.setToolTip("\n".join(filter(None, (f"USBGuard GUI — {self._connection_status}",
+                                                      self._catch_all_warning))))
+
+    def _on_list_rules_result(self, rules: list[tuple[int, str]] | None) -> None:
+        """Show whether one rule already decides for every unknown device.
+
+        The app would otherwise look as if it protected the computer, while
+        nothing ever asks it.
+        """
+        if rules is None:
+            return  # a failed read says nothing about the rules
+        warning = CATCH_ALL_WARNINGS.get(catch_all_target(rule for _, rule in rules) or "", "")
+        if warning == self._catch_all_warning:
+            return
+        self._catch_all_warning = warning
+        self._tray.setIcon(_app_icon("usbguard_gui_unprotected" if warning else "usbguard_gui"))
+        self._update_tooltip()
+        if warning and not self._catch_all_announced:
+            self._catch_all_announced = True
+            log.warning("%s", warning)
+            self._tray.showMessage(CATCH_ALL_NOTICE_TITLE, warning, QSystemTrayIcon.MessageIcon.Warning, 10000)
 
     def _on_disable_hid_toggled(self, checked: bool) -> None:
         self._settings.set_disable_hid_treatment(checked)
@@ -192,6 +220,7 @@ class USBGuardTrayApp:
         self._client.list_devices_result.connect(self._engine.on_list_devices_result)
         self._client.list_devices_correlated.connect(self._engine.on_correlated_devices)
         self._client.list_rules_result.connect(self._engine.on_list_rules_result)
+        self._client.list_rules_result.connect(self._on_list_rules_result)
         self._client.permanent_write_failed.connect(self._on_permanent_write_failed)
         self._client.permanent_clear_failed.connect(self._on_permanent_clear_failed)
         self._client.temporary_apply_failed.connect(self._on_temporary_apply_failed)
@@ -303,7 +332,8 @@ class USBGuardTrayApp:
         self._engine.forget_device_numbers()
         self._unnumber_device_dialogs()
         if connected:
-            self._tray.setToolTip("USBGuard GUI — connected")
+            self._connection_status = "connected"
+            self._update_tooltip()
             self._reconnect_timer.stop()
             self._reconnect_attempts = 0  # Reset on successful connection
             self._client.list_rules()
@@ -312,7 +342,8 @@ class USBGuardTrayApp:
             self._engine.retry_pending_unlock_cycles()
             return
 
-        self._tray.setToolTip("USBGuard GUI — disconnected (retrying...)")
+        self._connection_status = "disconnected (retrying...)"
+        self._update_tooltip()
         if self._reconnect_timer.isActive():
             return
         backoff = _backoff(self._reconnect_attempts)
@@ -653,7 +684,7 @@ def main() -> None:
 
     app = QApplication(sys.argv)
     app.setApplicationName("usbguard_gui")
-    app.setWindowIcon(_app_icon())
+    app.setWindowIcon(_app_icon("usbguard_gui"))
     app.setQuitOnLastWindowClosed(False)
 
     runtime_dir = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.RuntimeLocation)

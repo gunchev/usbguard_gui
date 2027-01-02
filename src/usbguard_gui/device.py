@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from enum import Enum, IntEnum
 from typing import TypedDict
@@ -419,6 +420,18 @@ def rule_matches_device(rule: str, device: Device) -> bool | None:
         if verdict is not True:
             return verdict
     return True
+
+
+def catch_all_target(rules: Iterable[str]) -> str | None:
+    """Return the target of the first rule without conditions, if there is one.
+
+    It decides for every device that no rule above it matches, so the rules
+    below it, and the daemon's own default, never count.
+    """
+    for rule in rules:
+        if parse_rule_predicates(rule) == []:
+            return rule.split()[0]
+    return None
 
 
 #: The attributes a permanent rule is keyed on.  ``parent-hash`` and ``via-port``

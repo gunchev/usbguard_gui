@@ -11,6 +11,7 @@ Source2:        %{name}.svg
 Source3:        70-%{name}-open.rules
 Source4:        %{name}-autostart.desktop
 Source5:        70-%{name}-strict.rules
+Source6:        %{name}_unprotected.svg
 
 BuildArch:      noarch
 BuildRequires:  python3-devel
@@ -97,8 +98,8 @@ desktop-file-install \
     --dir=%{buildroot}%{_datadir}/applications \
     %{SOURCE1}
 
-install -Dm 644 %{SOURCE2} \
-    %{buildroot}%{_datadir}/icons/hicolor/scalable/apps/%{name}.svg
+install -Dm 644 -t %{buildroot}%{_datadir}/icons/hicolor/scalable/apps \
+    %{SOURCE2} %{SOURCE6}
 
 install -Dm 644 -t %{buildroot}%{_datadir}/polkit-1/rules.d \
     %{SOURCE3} %{SOURCE5}
@@ -145,6 +146,7 @@ fi
 %{_bindir}/usbguard_gui
 %{_datadir}/applications/%{name}.desktop
 %{_datadir}/icons/hicolor/scalable/apps/%{name}.svg
+%{_datadir}/icons/hicolor/scalable/apps/%{name}_unprotected.svg
 %{_sysconfdir}/xdg/autostart/%{name}.desktop
 
 %files policy-open

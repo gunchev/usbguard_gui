@@ -9,6 +9,14 @@ session D-Bus. The app runs as a system tray icon with tooltip showing connectio
 
 Click the tray icon to open the device list showing all connected USB devices. Click again to close.
 
+**A gray tray icon with a red cross means that USBGuard never asks about new devices.** Its
+rules then contain an `allow` or a `reject` without any condition, which decides for every
+device that no earlier rule matches: it is allowed at once, or removed at once and never
+listed. The protection against malicious keyboards described below is off too. The tooltip says
+which of the two it is, and a notification says it once after each start of the app. To be asked
+again, find the rule with `usbguard list-rules` and remove it with
+`sudo usbguard remove-rule NUMBER`. A `block` without conditions is fine: the app then asks.
+
 ### Device Detection Flow
 
 1. USBGuard daemon blocks an unknown USB device.
