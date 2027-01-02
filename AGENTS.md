@@ -15,7 +15,7 @@ Instructions for agentic coding agents working in this repository.
    assumptions, use cases, corner cases, and what a rogue device can and cannot do — is
    `docs/HID-QUARANTINE.md`. The implementation lives in `decision.py`
    (`DecisionEngine`), with `app.py` as its thin GUI host and `gate.py` as the
-   single authority for what a click may do. Touch any of them without the README flow
+   single authority for what a click may do. Touch any of them without that flow
    and the design doc in hand and you risk re-opening a security bug, not just a
    functional one.
 2. **`make check` is the gate.** Lint + typecheck + tests pass, or the change is
@@ -203,7 +203,7 @@ src/usbguard_gui/
     device.py         # Device model and rule parsing
     device_dialog.py  # Device action dialog window
     device_list.py    # Device list window
-    gate.py           # Action-gate authority: block_reason/lock_gate_open/hid_allow_gated
+    gate.py           # Action-gate authority: block_reason/lock_gate_open
     input_inventory.py # Live keyboards/pointers from sysfs, for the HID unlock quarantine
     screensaver.py    # Screen-locker registry / lock-state monitoring
     settings.py       # SettingsProtocol + the QSettings-backed Settings singleton

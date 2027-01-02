@@ -139,7 +139,7 @@ class DecisionEngine(QObject):
     The effect signals below are the engine's only UI surface — dialogs,
     tray notices and the deferred lock are requests, never actions it
     performs itself.  The HID lock-first contract is specified in
-    `README.md`; this class and `gate.py` are where it is enforced.
+    `docs/USAGE.md`; this class and `gate.py` are where it is enforced.
 
     The public methods are the app's whole interface to it: the signal slots
     (`on_*`), the decision entry points, and four small accessors for what
@@ -1190,8 +1190,7 @@ class DecisionEngine(QObject):
         # locking is actually available: without it the deferred lock
         # would no-op, the 'Locking screen…' notice would be a lie, and
         # the pending device could never be auto-allowed.  Fall back to
-        # the normal prompt path (whose HID Allow buttons stay disabled
-        # while the lock stays down) instead.
+        # the normal prompt path instead.
         # The automatic-flow conjunction lives in _hid_lock_flow_applies.
         # A held HID Allow must obey the contract even when that flow cannot
         # run; apply_pending_decision then requires a fresh choice instead.

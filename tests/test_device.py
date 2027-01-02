@@ -221,7 +221,7 @@ class TestDevice:
         A composite HID+MSC device can send keystrokes and must be treated as
         HID, so an "all interfaces are HID" predicate sitting next to the HID
         decision is a trap: it silently excludes exactly the composite class the
-        README warns about.  `has_hid_interface()` is the security-correct check.
+        user guide warns about.  `has_hid_interface()` is the security-correct check.
         """
         assert not hasattr(Device, "is_hid")
         assert hasattr(Device, "has_hid_interface")
