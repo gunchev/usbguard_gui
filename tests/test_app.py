@@ -13,7 +13,7 @@ from fakes import _FakeSettings
 from PyQt6.QtGui import QIcon
 from PyQt6.QtWidgets import QSystemTrayIcon
 
-from usbguard_gui.app import PROMPT_COOLDOWN_SEC, USBGuardTrayApp
+from usbguard_gui.app import PROMPT_COOLDOWN_SEC, USBGuardTrayApp, _wait_for_tray
 from usbguard_gui.decision import dialog_identity
 from usbguard_gui.device import Device, DeviceTarget, Persistence, PresenceEvent
 from usbguard_gui.ui_strings import DECISION_NOT_APPLIED_NOTICE_TITLE, DEVICE_BRING_UP_NOTICE_TITLE, \
@@ -104,6 +104,27 @@ class TestSignalHandlers:
             # The restart function must call os.execv with the current argv
             restart_fn()
             mock_execv.assert_called_once_with("/usr/bin/usbguard_gui", ["/usr/bin/usbguard_gui"])
+
+
+class TestWaitForTray:
+    """At login the app can start before the panel that provides the tray."""
+
+    @pytest.fixture()
+    def clock(self, mocker):
+        """Time that passes only while the app sleeps."""
+        now = [0.0]
+        mocker.patch("usbguard_gui.app.time.monotonic", side_effect=lambda: now[0])
+        mocker.patch("usbguard_gui.app.time.sleep", side_effect=lambda seconds: now.__setitem__(0, now[0] + seconds))
+        return now
+
+    @pytest.mark.parametrize(("appears_at", "found", "waited"), [(0, True, 0), (7, True, 7), (3600, False, 60)],
+                             ids=["at once", "late", "never"])
+    def test_the_tray_may_come_late(self, clock, mocker, appears_at, found, waited) -> None:
+        mocker.patch("usbguard_gui.app.QSystemTrayIcon.isSystemTrayAvailable",
+                     side_effect=lambda: clock[0] >= appears_at)
+
+        assert _wait_for_tray() is found
+        assert clock[0] == waited
 
 
 # ---------------------------------------------------------------------------
