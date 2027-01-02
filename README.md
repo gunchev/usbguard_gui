@@ -1,6 +1,8 @@
 # USBGuard GUI
 
 [![Copr build status](https://copr.fedorainfracloud.org/coprs/dgunchev/usbguard_gui/package/usbguard_gui/status_image/last_build.png)](https://copr.fedorainfracloud.org/coprs/dgunchev/usbguard_gui/)
+[![Fedora CI](https://github.com/gunchev/usbguard_gui/actions/workflows/fedora.yml/badge.svg)](https://github.com/gunchev/usbguard_gui/actions/workflows/fedora.yml)
+[![License](https://img.shields.io/github/license/gunchev/usbguard_gui)](LICENSE)
 
 A KDE/Qt system tray GUI for [USBGuard](https://usbguard.github.io/). It monitors USB device
 insertions and lets you Allow or Block devices, permanently or until unplugged, from desktop
