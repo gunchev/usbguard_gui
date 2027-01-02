@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from PyQt6.QtCore import QObject, pyqtSignal
 
@@ -72,7 +72,9 @@ class _LockedAllow:
     outlive the unlock unattended.
     """
 
-    number: int
+    #: The daemon's number, or None after the daemon went away, until it reports
+    #: the device again: blocking an old number could hit another device.
+    number: int | None
     identity: str
     via_port: str
     #: Enumeration failed when this was armed, so it cannot be exempted later.
@@ -112,6 +114,10 @@ class QuarantineEntry:
     parent_hash: str
     raw_rule: str
     present: bool = True
+    #: Whether the running daemon was asked about this device.  False from the
+    #: moment the daemon goes away: its numbers restart with it.  `number` names
+    #: the device only while it is both located and present.
+    located: bool = True
     #: The password may have been typed into this device (baseline shrink or an
     #: unverified cycle), so the warning must say to treat it as compromised.
     compromised: bool = False
@@ -136,10 +142,10 @@ class DecisionEngine(QObject):
     `README.md`; this class and `gate.py` are where it is enforced.
 
     The public methods are the app's whole interface to it: the signal slots
-    (`on_*`), the decision entry points, and three small accessors for what
-    the app's own presentation needs (`has_pending_hid`, `last_prompted`,
-    `mark_prompted`).  The underscore state is the engine's alone; only the
-    tests reach into it.
+    (`on_*`), the decision entry points, and four small accessors for what
+    the app's own presentation needs (`has_pending_hid`, `needs_relocation`,
+    `last_prompted`, `mark_prompted`).  The underscore state is the engine's
+    alone; only the tests reach into it.
     """
 
     show_dialog = pyqtSignal(object, int)  # Device to prompt for, timeout seconds
@@ -149,6 +155,7 @@ class DecisionEngine(QObject):
     quarantine_opened = pyqtSignal(object)  # QuarantineEntry needs a persistent warning
     quarantine_updated = pyqtSignal(object)  # QuarantineEntry changed (present/port)
     quarantine_closed = pyqtSignal(object)  # QuarantineKey resolved
+    devices_relocated = pyqtSignal(object)  # list[Device] of a daemon that came back, None: ask again
 
     def __init__(self, client: USBGuardClient, screensaver: ScreensaverMonitor, settings: SettingsProtocol,
                  parent: QObject | None = None) -> None:
@@ -193,6 +200,11 @@ class DecisionEngine(QObject):
         # request id.
         self._pending_review_cycles: dict[int, _UnlockReview] = {}
         self._next_unlock_cycle_id: int = 0
+        # The fetch that finds the devices again after the daemon was away.
+        self._relocate_request: int | None = None
+        # Identities of HID devices that waited for the lock when the daemon went
+        # away.  The automatic allow must not go to their old numbers.
+        self._interrupted_hid: set[str] = set()
         self._permanent_allow_hashes: set[str] = set()
         # The last-known ruleset in daemon order, or None before the first
         # successful read.  It is security state: a permanent deny rule above
@@ -211,6 +223,13 @@ class DecisionEngine(QObject):
     def has_pending_hid(self) -> bool:
         """Whether any HID device still awaits the deferred lock."""
         return bool(self._hid_pending_devices)
+
+    @property
+    def needs_relocation(self) -> bool:
+        """Whether a device must be looked for when the daemon is back."""
+        return bool(self._interrupted_hid or self._pending_decisions
+                    or any(not entry.located for entry in self._quarantined.values())
+                    or any(record.number is None for record in self._locked_allows.values()))
 
     def last_prompted(self, identity: str) -> float | None:
         """The monotonic time this identity was last prompted for, if ever."""
@@ -269,6 +288,78 @@ class DecisionEngine(QObject):
         for cycle_id in list(self._pending_unlock_cycles):
             self._client.fetch_devices(cycle_id)
 
+    def forget_device_numbers(self) -> None:
+        """Stop trusting the device numbers of a daemon that went away.
+
+        USBGuard numbers devices with a counter that restarts with the daemon,
+        so a number kept across the gap can name another device.
+        """
+        self._relocate_request = None
+        for allows in (self._locked_allows, *(review.allows for review in self._pending_review_cycles.values())):
+            for identity, record in allows.items():
+                allows[identity] = replace(record, number=None)
+        self._interrupted_hid.update(dialog_identity(device) for number, device in self._hid_pending_info.items()
+                                     if number in self._hid_pending_devices)
+        self._hid_pending_devices.clear()
+        self._hid_pending_info.clear()
+        for entry in self._quarantined.values():
+            if entry.located:
+                entry.located = False
+                self.quarantine_updated.emit(entry)
+
+    def relocate_devices(self) -> None:
+        """Ask the daemon that came back for its current device numbers."""
+        self._relocate_request = self._next_unlock_cycle_id
+        self._next_unlock_cycle_id += 1
+        self._client.fetch_devices(self._relocate_request)
+
+    def _relocate(self, devices: list[Device]) -> None:
+        """Find every device held here again by what it is, not by its number."""
+        self._relocate_quarantined(devices)
+        by_identity = {dialog_identity(d): d for d in devices}
+        for identity, record in list(self._locked_allows.items()):
+            if record.number is not None:
+                continue
+            device = by_identity.get(identity)
+            if device is None:
+                # Gone: the temporary allow died with the device.
+                del self._locked_allows[identity]
+            else:
+                self._locked_allows[identity] = replace(record, number=device.number)
+        self.devices_relocated.emit(devices)
+        # For these the snapshot is the insertion that the daemon will not report:
+        # a device that waited for the lock, or that the owner already decided about.
+        for identity, device in by_identity.items():
+            if identity not in self._interrupted_hid and identity not in self._pending_decisions:
+                continue
+            if quarantine_key(device) in self._quarantined:
+                # Its warning already asks.  It was found, not replugged, so it
+                # must not reach the replug recovery.
+                self.apply_pending_decision(device)
+                continue
+            self.on_device_inserted(device, int(DeviceTarget.ALLOW if device.is_allowed() else DeviceTarget.BLOCK))
+        self._interrupted_hid.clear()
+        # A revoke that had to wait for the numbers can go out now.
+        self.retry_pending_unlock_cycles()
+
+    def _relocate_quarantined(self, devices: list[Device]) -> None:
+        for key, entry in list(self._quarantined.items()):
+            if entry.located:
+                continue  # a later event told more than this snapshot can
+            # One that is allowed behind the lock is reviewed at unlock, not here.
+            matches = [d for d in devices
+                       if quarantine_key(d) == key and dialog_identity(d) not in self._locked_allows]
+            matches.sort(key=lambda d: d.via_port != entry.port)  # its own port first
+            if not matches:
+                entry.located = True
+                entry.present = False
+                self.quarantine_updated.emit(entry)
+            elif matches[0].is_allowed():
+                log.info("Quarantined HID device %s is allowed by the daemon that came back", key)
+                self._resolve_quarantine(key)
+            else:
+                self._follow_quarantined(entry, matches[0])
+
     def on_correlated_devices(self, request_id: int, devices: list[Device] | None) -> None:
         """Resolve one unlock cycle against the snapshot fetched for it.
 
@@ -277,6 +368,15 @@ class DecisionEngine(QObject):
         point of the correlation: the device-list window's refreshes can no
         longer consume an unlock cycle, and answers may arrive in any order.
         """
+        if request_id == self._relocate_request:
+            self._relocate_request = None
+            if devices is None:
+                log.warning("Looking up the devices after the daemon came back failed -- asking again")
+                self.devices_relocated.emit(None)
+            else:
+                self._relocate(devices)
+            return
+
         pending_ids = self._pending_unlock_cycles.pop(request_id, None)
         review = self._pending_review_cycles.pop(request_id, None)
         if pending_ids is None and review is None:
@@ -390,11 +490,14 @@ class DecisionEngine(QObject):
         """
         self._hid_pending_info.pop(device.number, None)
         for identity, record in list(self._locked_allows.items()):
-            if record.number == device.number:
+            # One without a number is known by its identity only.
+            if record.number == device.number or (record.number is None and identity == dialog_identity(device)):
                 del self._locked_allows[identity]
         entry = self._warned_about(device)
         if entry is not None:
             entry.present = False
+            # A lookup that still runs can hold an older answer.
+            entry.located = self._client.connected
             self.quarantine_updated.emit(entry)
 
     def keep_quarantined(self, key: QuarantineKey, *, always: bool = False) -> None:
@@ -404,7 +507,7 @@ class DecisionEngine(QObject):
         ``UNCHANGED`` so the decision leaves no rule behind.
         """
         entry = self._quarantined.get(key)
-        if entry is None or not entry.present:
+        if entry is None or not entry.present or not entry.located:
             return
         if not self._client.connected:
             # The client drops the call, so resolving here would close the
@@ -454,12 +557,36 @@ class DecisionEngine(QObject):
         """The open warning about this very device, if there is one.
 
         An identical unit shares the key, so while the warned one is present only
-        the port tells them apart.
+        the port tells them apart.  The number would not do: it can be from
+        before a daemon restart.
         """
         entry = self._quarantined.get(quarantine_key(device))
         if entry is None or (entry.present and entry.port != device.via_port):
             return None
         return entry
+
+    def _follow_quarantined(self, entry: QuarantineEntry, device: Device) -> None:
+        """Point a warning at the instance of its device that is on the bus now."""
+        self._notify_port_change(entry, device)
+        entry.number = device.number
+        entry.port = device.via_port
+        entry.parent_hash = device.parent_hash
+        entry.raw_rule = device.raw_rule
+        entry.present = True
+        # An insertion can still be queued when its daemon is already gone.
+        entry.located = self._client.connected
+        self.quarantine_updated.emit(entry)
+
+    def _notify_port_change(self, entry: QuarantineEntry, device: Device) -> None:
+        if entry.port != (device.via_port or ""):
+            self.notify.emit(
+                "HID device returned on another port",
+                f"The device you were warned about is back on port {device.via_port or '(unknown)'} "
+                f"instead of {entry.port or '(unknown)'}. An identical unit on another port cannot "
+                "be told apart from the original.",
+                NOTIFY_WARNING,
+                10000,
+            )
 
     def _resolve_quarantine(self, key: QuarantineKey) -> None:
         if self._quarantined.pop(key, None) is not None:
@@ -515,28 +642,17 @@ class DecisionEngine(QObject):
             return False
         if dialog_identity(device) in self._pending_decisions:
             return False
-        if entry.port != (device.via_port or ""):
-            self.notify.emit(
-                "HID device returned on another port",
-                f"The device you were warned about is back on port {device.via_port or '(unknown)'} "
-                f"instead of {entry.port or '(unknown)'}. An identical unit on another port cannot "
-                "be told apart from the original.",
-                NOTIFY_WARNING,
-                10000,
-            )
         # A device that is already live needs no answer: fall through and close
-        # the warning, which would otherwise claim it is disabled.
-        if target != int(DeviceTarget.ALLOW) and (self._hid_flow_suppressed_by_rule(device)
+        # the warning, which would otherwise claim it is disabled.  Without the
+        # daemon the allow would be dropped, and the warning must outlive that.
+        if target != int(DeviceTarget.ALLOW) and (not self._client.connected
+                                                  or self._hid_flow_suppressed_by_rule(device)
                                                   or self._has_other_live_input(device)):
             log.info("Quarantined HID device %s returned as id %d -- it stays blocked until the "
                      "owner decides", key, device.number)
-            entry.number = device.number
-            entry.port = device.via_port
-            entry.parent_hash = device.parent_hash
-            entry.raw_rule = device.raw_rule
-            entry.present = True
-            self.quarantine_updated.emit(entry)
+            self._follow_quarantined(entry, device)
             return True
+        self._notify_port_change(entry, device)
         log.info("Quarantined HID device %s returned as id %d -- re-allowing", key, device.number)
         self._client.apply_device_policy(device.number, DeviceTarget.ALLOW, Persistence.UNCHANGED)
         self._resolve_quarantine(key)
@@ -668,6 +784,12 @@ class DecisionEngine(QObject):
         allows: dict[str, _LockedAllow] = {}
         for identity, record in list(self._locked_allows.items()):
             if identity in already_queued:
+                continue
+            if record.number is None:
+                # The answer restarts this revoke.  The device is live, so do not
+                # wait for the app to ask again after a failed lookup.
+                if self._relocate_request is None:
+                    self.relocate_devices()
                 continue
             log.info("Revoking HID auto-allow for %s (device %d) after unlock", identity, record.number)
             self._client.apply_device_policy(record.number, DeviceTarget.BLOCK,
@@ -1020,6 +1142,8 @@ class DecisionEngine(QObject):
         Removals never reach here — the app handles them alongside its dialog
         bookkeeping and calls `_cancel_pending_device` directly.
         """
+        self._interrupted_hid.discard(dialog_identity(device))
+
         # Synchronize retained dialogs even when this insertion will not
         # prompt (already allowed, HID lock flow, or screensaver deferral).
         self.dialog_retarget.emit(device)

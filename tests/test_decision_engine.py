@@ -1526,6 +1526,8 @@ class TestLockedHidAllowsAreRevokedAtUnlock:
 
         fake_client._connected = True
         fake_client.connection_changed.emit(True)
+        fake_client.list_devices_correlated.emit(fake_client.fetch_devices_calls[-1],
+                                                 [Device.from_dbus(1, device.raw_rule)])
 
         assert (1, DeviceTarget.BLOCK, Persistence.UNCHANGED) in fake_client.apply_policy_calls
         cycle_id = fake_client.fetch_devices_calls[-1]
@@ -1627,8 +1629,12 @@ class TestLockedHidAllowsAreRevokedAtUnlock:
         assert tray_app._quarantine_dialogs[key] is dialog
         assert len(fake_client.apply_policy_calls) == calls
 
-        # The same click works once the daemon is back.
-        fake_client._connected = True
+        # The same click works once the daemon is back and has named the device.
+        for up in (False, True):
+            fake_client._connected = up
+            fake_client.connection_changed.emit(up)
+        fake_client.list_devices_correlated.emit(fake_client.fetch_devices_calls[-1],
+                                                 [Device.from_dbus(1, device.raw_rule)])
         getattr(dialog, button).click()
 
         assert key not in tray_app._engine._quarantined
@@ -1813,10 +1819,15 @@ class TestQuarantineWarningMatchesTheDevice:
         fake_client.device_policy_changed.emit(number, int(DeviceTarget.BLOCK), int(DeviceTarget.ALLOW),
                                                rule.replace("block", "allow", 1), rule_id, {})
 
+    @staticmethod
+    def _daemon(fake_client, *, up: bool) -> None:
+        fake_client._connected = up
+        fake_client.connection_changed.emit(up)
+
     def _other_input(self, mocker) -> None:
         mocker.patch("usbguard_gui.decision.read_input_inventory", return_value=[self.KEYBOARD])
 
-    # --- a recorded block -----------------------------------------------
+    # --- a recorded block -------------------------------------------------
 
     def test_a_block_rule_outranks_the_replug_recovery(self, tray_app, fake_client, device) -> None:
         fake_client.list_rules_result.emit([(5, device.raw_rule)])
@@ -1845,7 +1856,7 @@ class TestQuarantineWarningMatchesTheDevice:
 
         assert quarantine_key(device) in tray_app._quarantine_dialogs
 
-    # --- allowed by something other than the warning --------------------
+    # --- allowed by something other than the warning ----------------------
 
     @pytest.mark.parametrize("rule_id", [42, 0], ids=["permanent", "temporary"])
     def test_an_allow_elsewhere_closes_the_warning(self, tray_app, fake_client, device, rule_id: int) -> None:
@@ -1875,7 +1886,7 @@ class TestQuarantineWarningMatchesTheDevice:
 
         assert quarantine_key(device) in tray_app._quarantine_dialogs
 
-    # --- an identical unit ----------------------------------------------
+    # --- an identical unit ------------------------------------------------
 
     def test_an_identical_unit_is_not_a_replug(self, tray_app, fake_client, device, mocker) -> None:
         self._other_input(mocker)
@@ -1900,6 +1911,378 @@ class TestQuarantineWarningMatchesTheDevice:
         assert fake_client.apply_policy_calls == []
         assert tray_app._hid_lock_timer.isActive(), "it takes the lock-first flow like any new device"
         tray_app._hid_lock_timer.stop()
+
+    # --- the daemon goes away ---------------------------------------------
+
+    def test_a_replug_without_the_daemon_keeps_the_warning(self, tray_app, fake_client, device) -> None:
+        self._event(fake_client, 1, PresenceEvent.REMOVE, device.raw_rule)
+        self._daemon(fake_client, up=False)
+
+        self._event(fake_client, 2, PresenceEvent.INSERT, device.raw_rule)
+
+        dialog = tray_app._quarantine_dialogs[quarantine_key(device)]
+        assert not dialog._btn_keep_once.isEnabled(), "that number came from the daemon that is gone"
+
+    def test_keep_uses_the_number_the_returned_daemon_gives(self, tray_app, fake_client, device) -> None:
+        dialog = tray_app._quarantine_dialogs[quarantine_key(device)]
+        self._daemon(fake_client, up=False)
+        assert not dialog._btn_keep_once.isEnabled()
+        assert not dialog._btn_keep_always.isEnabled()
+        assert "USBGuard" in dialog._status.text()
+
+        self._daemon(fake_client, up=True)
+        assert not dialog._btn_keep_once.isEnabled(), "the old number may be another device now"
+        fake_client.list_devices_correlated.emit(
+            fake_client.fetch_devices_calls[-1],
+            [Device.from_dbus(1, IR_RULE), Device.from_dbus(9, device.raw_rule)],
+        )
+        dialog._btn_keep_once.click()
+
+        assert fake_client.apply_policy_calls == [(9, DeviceTarget.ALLOW, Persistence.UNCHANGED)]
+        assert quarantine_key(device) not in tray_app._quarantine_dialogs
+
+    def test_after_a_restart_the_device_on_its_own_port_is_preferred(self, tray_app, fake_client, device) -> None:
+        self._daemon(fake_client, up=False)
+        self._daemon(fake_client, up=True)
+
+        fake_client.list_devices_correlated.emit(
+            fake_client.fetch_devices_calls[-1],
+            [Device.from_dbus(3, self.TWIN_RULE), Device.from_dbus(4, device.raw_rule)],
+        )
+
+        assert tray_app._engine._quarantined[quarantine_key(device)].number == 4
+
+    def test_after_a_restart_another_port_is_called_out(self, tray_app, fake_client, device, mocker) -> None:
+        show = mocker.patch.object(tray_app._tray, "showMessage")
+        self._daemon(fake_client, up=False)
+        self._daemon(fake_client, up=True)
+
+        fake_client.list_devices_correlated.emit(fake_client.fetch_devices_calls[-1],
+                                                 [Device.from_dbus(3, self.TWIN_RULE)])
+
+        assert tray_app._quarantine_dialogs[quarantine_key(device)]._port_label.text() == "1-2"
+        assert [c.args[0] for c in show.call_args_list] == ["HID device returned on another port"]
+
+    def test_after_a_restart_an_unplugged_device_reads_as_unplugged(self, tray_app, fake_client, device) -> None:
+        dialog = tray_app._quarantine_dialogs[quarantine_key(device)]
+        self._daemon(fake_client, up=False)
+        self._daemon(fake_client, up=True)
+
+        fake_client.list_devices_correlated.emit(fake_client.fetch_devices_calls[-1], [])
+
+        assert not dialog._btn_keep_once.isEnabled()
+        assert "unplugged" in dialog._status.text()
+
+    def test_after_a_restart_an_allowed_device_closes_the_warning(self, tray_app, fake_client, device) -> None:
+        self._daemon(fake_client, up=False)
+        self._daemon(fake_client, up=True)
+
+        fake_client.list_devices_correlated.emit(
+            fake_client.fetch_devices_calls[-1],
+            [Device.from_dbus(3, device.raw_rule.replace("block", "allow", 1))],
+        )
+
+        assert quarantine_key(device) not in tray_app._quarantine_dialogs
+
+    def test_a_failed_lookup_still_leaves_ways_out(self, tray_app, fake_client, device) -> None:
+        dialog = tray_app._quarantine_dialogs[quarantine_key(device)]
+        self._daemon(fake_client, up=False)
+        self._daemon(fake_client, up=True)
+        fake_client.list_devices_correlated.emit(fake_client.fetch_devices_calls[-1], None)
+        assert not dialog._btn_keep_once.isEnabled()
+
+        # A replug names the device again; no other input is live, so it is allowed.
+        self._event(fake_client, 7, PresenceEvent.INSERT, device.raw_rule)
+
+        assert fake_client.apply_policy_calls == [(7, DeviceTarget.ALLOW, Persistence.UNCHANGED)]
+        assert quarantine_key(device) not in tray_app._quarantine_dialogs
+
+    def test_block_always_works_without_a_number(self, tray_app, fake_client, device) -> None:
+        dialog = tray_app._quarantine_dialogs[quarantine_key(device)]
+        self._daemon(fake_client, up=False)
+        self._daemon(fake_client, up=True)
+
+        dialog._btn_block_always.click()
+
+        assert [call[1:] for call in fake_client.persist_rule_calls] == [(DeviceTarget.BLOCK, device.raw_rule)]
+        assert fake_client.apply_policy_calls == []
+
+    def test_a_flapping_connection_keeps_the_warning_of_a_rearmed_device(self, tray_app, fake_client,
+                                                                         fake_screensaver, device) -> None:
+        self._event(fake_client, 1, PresenceEvent.REMOVE, device.raw_rule)
+        fake_screensaver._active = True
+        self._event(fake_client, 2, PresenceEvent.INSERT, device.raw_rule)
+        self._daemon(fake_client, up=False)
+        self._daemon(fake_client, up=True)
+
+        fake_client.list_devices_correlated.emit(
+            fake_client.fetch_devices_calls[-1],
+            [Device.from_dbus(2, device.raw_rule.replace("block", "allow", 1))],
+        )
+
+        assert quarantine_key(device) in tray_app._quarantine_dialogs, "the unlock reviews it, not the reconnect"
+
+    def test_an_identical_unit_before_the_lookup_is_not_a_replug(self, tray_app, fake_client, device) -> None:
+        """The warned unit is still plugged in; only its number is unknown."""
+        self._daemon(fake_client, up=False)
+        self._daemon(fake_client, up=True)
+
+        self._event(fake_client, 1, PresenceEvent.INSERT, self.TWIN_RULE)
+        self._allowed(fake_client, 1, self.TWIN_RULE, 0)
+        self._event(fake_client, 1, PresenceEvent.REMOVE, self.TWIN_RULE)
+
+        assert fake_client.apply_policy_calls == []
+        fake_client.list_devices_correlated.emit(fake_client.fetch_devices_calls[-1],
+                                                 [Device.from_dbus(9, device.raw_rule)])
+        tray_app._quarantine_dialogs[quarantine_key(device)]._btn_keep_once.click()
+        assert fake_client.apply_policy_calls == [(9, DeviceTarget.ALLOW, Persistence.UNCHANGED)]
+
+    def test_a_failed_lookup_is_repeated(self, tray_app, fake_client, device) -> None:
+        timer = tray_app._relocate_timer
+        self._daemon(fake_client, up=False)
+        self._daemon(fake_client, up=True)
+        for interval in (5000, 10000, 20000, 40000, 60000, 60000):
+            asked = len(fake_client.fetch_devices_calls)
+            fake_client.list_devices_correlated.emit(fake_client.fetch_devices_calls[-1], None)
+            assert timer.isActive()
+            assert timer.interval() == interval
+            timer.stop()
+            timer.timeout.emit()
+            assert len(fake_client.fetch_devices_calls) == asked + 1
+
+        fake_client.list_devices_correlated.emit(fake_client.fetch_devices_calls[-1],
+                                                 [Device.from_dbus(3, device.raw_rule)])
+
+        assert tray_app._quarantine_dialogs[quarantine_key(device)]._btn_keep_once.isEnabled()
+        assert not timer.isActive()
+
+    def test_another_outage_stops_the_repeated_lookup(self, tray_app, fake_client, device) -> None:
+        self._daemon(fake_client, up=False)
+        self._daemon(fake_client, up=True)
+        fake_client.list_devices_correlated.emit(fake_client.fetch_devices_calls[-1], None)
+
+        self._daemon(fake_client, up=False)
+
+        assert not tray_app._relocate_timer.isActive()
+
+    def test_an_older_snapshot_does_not_undo_a_replug(self, tray_app, fake_client, device, mocker) -> None:
+        self._other_input(mocker)
+        self._daemon(fake_client, up=False)
+        self._daemon(fake_client, up=True)
+        self._event(fake_client, 7, PresenceEvent.INSERT, device.raw_rule)
+
+        fake_client.list_devices_correlated.emit(fake_client.fetch_devices_calls[-1], [])
+
+        assert tray_app._quarantine_dialogs[quarantine_key(device)]._btn_keep_once.isEnabled()
+
+    def test_an_older_snapshot_does_not_undo_a_removal(self, tray_app, fake_client, device) -> None:
+        self._daemon(fake_client, up=False)
+        self._daemon(fake_client, up=True)
+        self._event(fake_client, 7, PresenceEvent.REMOVE, device.raw_rule)
+
+        fake_client.list_devices_correlated.emit(fake_client.fetch_devices_calls[-1],
+                                                 [Device.from_dbus(7, device.raw_rule)])
+
+        dialog = tray_app._quarantine_dialogs[quarantine_key(device)]
+        assert not dialog._btn_keep_once.isEnabled()
+        assert "unplugged" in dialog._status.text()
+
+    def test_finding_a_device_again_is_not_a_replug(self, tray_app, fake_client, device) -> None:
+        """An identical unit waits for the lock when the daemon restarts, and the
+        warned unit is gone afterwards.  Nothing was replugged, so nothing is allowed."""
+        self._event(fake_client, 2, PresenceEvent.INSERT, self.TWIN_RULE)
+        tray_app._hid_lock_timer.stop()
+        self._daemon(fake_client, up=False)
+        self._daemon(fake_client, up=True)
+
+        fake_client.list_devices_correlated.emit(fake_client.fetch_devices_calls[-1],
+                                                 [Device.from_dbus(5, self.TWIN_RULE)])
+
+        assert fake_client.apply_policy_calls == []
+        assert tray_app._quarantine_dialogs[quarantine_key(device)]._port_label.text() == "1-2"
+
+    def test_an_answer_from_before_the_outage_is_ignored(self, tray_app, fake_client, device) -> None:
+        dialog = tray_app._quarantine_dialogs[quarantine_key(device)]
+        self._daemon(fake_client, up=False)
+        self._daemon(fake_client, up=True)
+        old = fake_client.fetch_devices_calls[-1]
+        self._daemon(fake_client, up=False)
+        self._daemon(fake_client, up=True)
+
+        fake_client.list_devices_correlated.emit(old, [Device.from_dbus(3, device.raw_rule)])
+
+        assert not dialog._btn_keep_once.isEnabled()
+
+
+class TestAutomaticFlowSurvivesADaemonRestart:
+    """USBGuard's device numbers restart with the daemon, so neither an automatic
+    allow nor its revoke may go to a number from before the gap."""
+
+    DEVICE = _make_hid_device(1)
+    ALLOWED_RULE = DEVICE.raw_rule.replace("block", "allow", 1)
+    #: Another device, which holds the old number after the restart.
+    OTHER = Device.from_dbus(1, IR_RULE.replace("block", "allow", 1))
+
+    @staticmethod
+    def _insert(fake_client, number: int) -> None:
+        fake_client.device_presence_changed.emit(number, int(PresenceEvent.INSERT), int(DeviceTarget.BLOCK),
+                                                 _make_hid_device().raw_rule, {})
+
+    @staticmethod
+    def _daemon(fake_client, *, up: bool) -> None:
+        fake_client._connected = up
+        fake_client.connection_changed.emit(up)
+
+    @staticmethod
+    def _screen(fake_screensaver, *, locked: bool) -> None:
+        fake_screensaver._active = locked
+        fake_screensaver.active_changed.emit(locked)
+
+    @staticmethod
+    def _answer(fake_client, *devices: Device) -> None:
+        fake_client.list_devices_correlated.emit(fake_client.fetch_devices_calls[-1], list(devices))
+
+    @pytest.fixture()
+    def armed(self, tray_app, fake_client, fake_screensaver) -> None:
+        """Device 1 is allowed behind the lock."""
+        self._screen(fake_screensaver, locked=True)
+        self._insert(fake_client, 1)
+        assert fake_client.apply_policy_calls == [(1, DeviceTarget.ALLOW, Persistence.UNCHANGED)]
+        fake_client.apply_policy_calls.clear()
+
+    @pytest.mark.usefixtures("armed")
+    def test_a_delayed_revoke_blocks_the_new_number(self, tray_app, fake_client, fake_screensaver) -> None:
+        self._daemon(fake_client, up=False)
+        self._screen(fake_screensaver, locked=False)
+        self._daemon(fake_client, up=True)
+        assert fake_client.apply_policy_calls == [], "number 1 may be the owner's keyboard now"
+
+        self._answer(fake_client, self.OTHER, Device.from_dbus(8, self.ALLOWED_RULE))
+
+        assert fake_client.apply_policy_calls == [(8, DeviceTarget.BLOCK, Persistence.UNCHANGED)]
+        self._answer(fake_client, self.OTHER, Device.from_dbus(8, self.DEVICE.raw_rule))
+        assert tray_app._engine._quarantined[quarantine_key(self.DEVICE)].number == 8
+
+    @pytest.mark.usefixtures("armed")
+    def test_the_unlock_asks_again_after_a_failed_lookup(self, fake_client, fake_screensaver) -> None:
+        self._daemon(fake_client, up=False)
+        self._daemon(fake_client, up=True)
+        fake_client.list_devices_correlated.emit(fake_client.fetch_devices_calls[-1], None)
+        asked = len(fake_client.fetch_devices_calls)
+
+        self._screen(fake_screensaver, locked=False)
+
+        assert len(fake_client.fetch_devices_calls) == asked + 1
+        assert fake_client.apply_policy_calls == []
+        self._answer(fake_client, self.OTHER, Device.from_dbus(8, self.ALLOWED_RULE))
+        assert fake_client.apply_policy_calls == [(8, DeviceTarget.BLOCK, Persistence.UNCHANGED)]
+
+    @pytest.mark.usefixtures("armed")
+    def test_a_replug_behind_the_lock_still_lets_the_owner_in(self, fake_client) -> None:
+        """The restarted daemon blocks the only keyboard, so the owner replugs it."""
+        self._daemon(fake_client, up=False)
+        self._daemon(fake_client, up=True)
+        self._answer(fake_client, Device.from_dbus(8, self.DEVICE.raw_rule))
+        fake_client.device_presence_changed.emit(8, int(PresenceEvent.REMOVE), int(DeviceTarget.BLOCK),
+                                                 self.DEVICE.raw_rule, {})
+
+        self._insert(fake_client, 9)
+
+        assert fake_client.apply_policy_calls == [(9, DeviceTarget.ALLOW, Persistence.UNCHANGED)]
+
+    @pytest.mark.usefixtures("armed")
+    def test_a_replug_behind_the_lock_need_not_wait_for_the_lookup(self, fake_client) -> None:
+        self._daemon(fake_client, up=False)
+        self._daemon(fake_client, up=True)
+        fake_client.device_presence_changed.emit(8, int(PresenceEvent.REMOVE), int(DeviceTarget.BLOCK),
+                                                 self.DEVICE.raw_rule, {})
+
+        self._insert(fake_client, 9)
+
+        assert fake_client.apply_policy_calls == [(9, DeviceTarget.ALLOW, Persistence.UNCHANGED)]
+        self._answer(fake_client, Device.from_dbus(9, self.DEVICE.raw_rule))
+        assert len(fake_client.apply_policy_calls) == 1
+
+    def test_a_keyboard_inserted_during_the_outage_is_looked_up_too(self, tray_app, fake_client,
+                                                                    fake_screensaver) -> None:
+        """A failed call can report the outage while the old daemon still sends events."""
+        self._daemon(fake_client, up=False)
+        self._insert(fake_client, 1)
+        tray_app._hid_lock_timer.stop()
+        self._screen(fake_screensaver, locked=True)
+        self._daemon(fake_client, up=True)
+        fake_client.apply_policy_calls.clear()
+
+        self._screen(fake_screensaver, locked=False)
+
+        assert fake_client.apply_policy_calls == [], "number 1 may be the owner's keyboard now"
+        self._answer(fake_client, self.OTHER, Device.from_dbus(8, self.ALLOWED_RULE))
+        assert fake_client.apply_policy_calls == [(8, DeviceTarget.BLOCK, Persistence.UNCHANGED)]
+
+    def test_a_keyboard_waiting_for_the_lock_is_allowed_by_its_new_number(self, tray_app, fake_client,
+                                                                          fake_screensaver) -> None:
+        self._insert(fake_client, 1)
+        assert tray_app._engine.has_pending_hid
+        self._daemon(fake_client, up=False)
+        self._daemon(fake_client, up=True)
+        tray_app._hid_lock_timer.stop()
+        assert not tray_app._engine.has_pending_hid
+
+        self._answer(fake_client, self.OTHER, Device.from_dbus(8, self.DEVICE.raw_rule))
+        assert tray_app._hid_lock_timer.isActive()
+        tray_app._hid_lock_timer.stop()
+        assert fake_client.apply_policy_calls == [], "nothing is allowed before the lock"
+        self._screen(fake_screensaver, locked=True)
+
+        assert fake_client.apply_policy_calls == [(8, DeviceTarget.ALLOW, Persistence.UNCHANGED)]
+
+    def test_a_lock_before_the_lookup_allows_nothing(self, fake_client, fake_screensaver, tray_app) -> None:
+        self._insert(fake_client, 1)
+        tray_app._hid_lock_timer.stop()
+        self._daemon(fake_client, up=False)
+        self._daemon(fake_client, up=True)
+
+        self._screen(fake_screensaver, locked=True)
+
+        assert fake_client.apply_policy_calls == []
+        self._answer(fake_client, self.OTHER, Device.from_dbus(8, self.DEVICE.raw_rule))
+        assert fake_client.apply_policy_calls == [(8, DeviceTarget.ALLOW, Persistence.UNCHANGED)]
+
+    @pytest.mark.usefixtures("armed")
+    def test_a_failed_lookup_after_the_unlock_does_not_leave_the_device_live(self, tray_app, fake_client,
+                                                                             fake_screensaver) -> None:
+        self._daemon(fake_client, up=False)
+        self._screen(fake_screensaver, locked=False)
+        self._daemon(fake_client, up=True)
+        fake_client.list_devices_correlated.emit(fake_client.fetch_devices_calls[-1], None)
+
+        tray_app._relocate_timer.timeout.emit()
+        self._answer(fake_client, Device.from_dbus(8, self.ALLOWED_RULE))
+
+        assert fake_client.apply_policy_calls == [(8, DeviceTarget.BLOCK, Persistence.UNCHANGED)]
+
+    def test_a_keyboard_the_safety_net_allowed_is_not_handled_twice(self, tray_app, fake_client,
+                                                                    fake_screensaver) -> None:
+        self._insert(fake_client, 1)
+        tray_app._hid_lock_timer.stop()
+        fake_screensaver._active = True
+        fake_client.list_devices_result.emit([self.DEVICE])
+        assert fake_client.apply_policy_calls == [(1, DeviceTarget.ALLOW, Persistence.UNCHANGED)]
+
+        self._daemon(fake_client, up=False)
+
+        assert tray_app._engine._interrupted_hid == set()
+
+    def test_a_late_daemon_start_does_not_delay_a_later_revoke(self, fake_client, fake_screensaver,
+                                                               tray_app) -> None:
+        self._daemon(fake_client, up=False)
+        self._daemon(fake_client, up=True)
+        self._screen(fake_screensaver, locked=True)
+        self._insert(fake_client, 1)
+
+        self._screen(fake_screensaver, locked=False)
+
+        assert fake_client.apply_policy_calls[-1] == (1, DeviceTarget.BLOCK, Persistence.UNCHANGED)
 
 
 class TestAutomaticAllowsNeverClearPersistence:

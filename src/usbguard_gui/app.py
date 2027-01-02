@@ -65,6 +65,11 @@ HID_LOCK_NOTIFY_DELAY_MS = 5000
 PROMPT_COOLDOWN_SEC = int(os.environ.get("USBGUARD_GUI_PROMPT_COOLDOWN", "30"))
 
 
+def _backoff(attempts: int) -> int:
+    """Seconds to wait before the next try: doubling, up to RECONNECT_MAX_INTERVAL."""
+    return min(RECONNECT_BASE_INTERVAL * (2 ** attempts), RECONNECT_MAX_INTERVAL)
+
+
 class USBGuardTrayApp:
     """System tray application for USBGuard."""
 
@@ -99,6 +104,13 @@ class USBGuardTrayApp:
         self._reconnect_timer.setInterval(RECONNECT_BASE_INTERVAL * 1000)
         self._reconnect_timer.timeout.connect(self._try_connect)
         self._reconnect_attempts = 0
+
+        # Asks again when looking up the devices after a daemon restart failed,
+        # with the same backoff as the reconnection.
+        self._relocate_timer = QTimer()
+        self._relocate_timer.setSingleShot(True)
+        self._relocate_timer.timeout.connect(self._engine.relocate_devices)
+        self._relocate_attempts = 0
 
         # Deferred screen lock for HID inserts. Single-shot and cancellable so
         # that unplugging the triggering device before it fires aborts the lock
@@ -172,6 +184,7 @@ class USBGuardTrayApp:
         self._engine.quarantine_closed.connect(self._on_quarantine_closed)
         self._engine.notify.connect(self._on_engine_notify)
         self._engine.dialog_retarget.connect(self._retarget_device_dialog)
+        self._engine.devices_relocated.connect(self._on_devices_relocated)
         self._engine.schedule_lock.connect(self._schedule_hid_lock)
 
     def _connect_client_signals(self) -> None:
@@ -282,18 +295,26 @@ class USBGuardTrayApp:
         self._client.connect()
 
     def _on_connection_changed(self, connected: bool) -> None:
+        # Also when it comes up: events can still arrive while the connection
+        # counts as lost, and their numbers can be from before a restart.
+        self._relocate_timer.stop()
+        self._relocate_attempts = 0
+        self._engine.forget_device_numbers()
+        self._unnumber_device_dialogs()
         if connected:
             self._tray.setToolTip("USBGuard GUI — connected")
             self._reconnect_timer.stop()
             self._reconnect_attempts = 0  # Reset on successful connection
             self._client.list_rules()
+            if self._open_dialogs or self._engine.needs_relocation:
+                self._engine.relocate_devices()
             self._engine.retry_pending_unlock_cycles()
             return
 
         self._tray.setToolTip("USBGuard GUI — disconnected (retrying...)")
         if self._reconnect_timer.isActive():
             return
-        backoff = min(RECONNECT_BASE_INTERVAL * (2 ** self._reconnect_attempts), RECONNECT_MAX_INTERVAL)
+        backoff = _backoff(self._reconnect_attempts)
         self._reconnect_attempts += 1
         self._reconnect_timer.setInterval(backoff * 1000)
         log.debug("Connection attempt failed, retrying in %d seconds", backoff)
@@ -418,6 +439,43 @@ class USBGuardTrayApp:
         log.info("Device %s re-appeared as id %d -- the open dialog now targets it", identity, device.number)
         return True
 
+    def _unnumber_device_dialogs(self) -> None:
+        """Take the device numbers of a daemon that went away from the open prompts.
+
+        They restart with the daemon, so an old one can name another device.  The
+        placeholder below zero matches no event; the identity still finds the
+        prompt.
+        """
+        dialogs = list(self._open_dialogs.values())
+        self._open_dialogs.clear()
+        for placeholder, dialog in enumerate(dialogs, start=-len(dialogs)):
+            dialog.await_lookup(placeholder)
+            self._open_dialogs[placeholder] = dialog
+            self._open_dialog_identities[dialog_identity(dialog.device)] = placeholder
+
+    def _on_devices_relocated(self, devices: list[Device] | None) -> None:
+        """Give the open prompts the device numbers of a daemon that came back."""
+        if devices is None:
+            self._relocate_timer.start(_backoff(self._relocate_attempts) * 1000)
+            self._relocate_attempts += 1
+            return
+        self._relocate_timer.stop()
+        self._relocate_attempts = 0
+        by_identity = {dialog_identity(d): d for d in devices}
+        for number, dialog in list(self._open_dialogs.items()):
+            device = by_identity.get(dialog_identity(dialog.device))
+            if number >= 0:
+                continue  # numbered by an event since then
+            if device is None:
+                # Off the bus: its return finds the prompt by identity.
+                dialog.set_device_present(False)
+            elif device.is_allowed():
+                # No policy event will say so: it was allowed before the daemon was back.
+                dialog.close()
+                self._engine.on_device_allowed(device, 0)
+            else:
+                self._retarget_device_dialog(device)
+
     def _show_device_dialog(self, device: Device, timeout: int = DEFAULT_TIMEOUT) -> None:
         # Don't open duplicate dialogs -- and don't re-notify either.  Keyed on
         # the device's identity rather than its daemon number: a device that
@@ -474,8 +532,12 @@ class USBGuardTrayApp:
 
     def _on_quarantine_updated(self, entry: QuarantineEntry) -> None:
         dialog = self._quarantine_dialogs.get(entry.key)
-        if dialog is not None:
+        if dialog is None:
+            return
+        if entry.located:
             dialog.set_present(entry.present, entry.port)
+        else:
+            dialog.set_daemon_away()
 
     def _on_quarantine_closed(self, key: QuarantineKey) -> None:
         dialog = self._quarantine_dialogs.pop(key, None)
@@ -528,8 +590,10 @@ class USBGuardTrayApp:
         open_number = self._open_dialog_identities.get(identity)
         dialog = self._open_dialogs.get(open_number) if open_number is not None else None
         if dialog is not None:
-            # A device-list row/menu can be older than the retained dialog.
-            device, device_present = dialog.device, dialog.device_present
+            # A device-list row/menu can be older than the retained dialog, unless
+            # the dialog still waits for its number after a daemon restart.
+            if dialog.device.number >= 0:
+                device, device_present = dialog.device, dialog.device_present
             dialog.close()
         # Clear the pending sets and stop the deferred lock first; the engine
         # then drops the queued choice and dispatches to the daemon.
@@ -554,6 +618,7 @@ class USBGuardTrayApp:
 
     def _quit(self) -> None:
         self._reconnect_timer.stop()
+        self._relocate_timer.stop()
         if self._device_list_window:
             self._device_list_window.close()
         for dialog in list(self._open_dialogs.values()):

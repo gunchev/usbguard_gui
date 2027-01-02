@@ -15,7 +15,7 @@ from PyQt6.QtWidgets import QSystemTrayIcon
 from usbguard_gui.app import PROMPT_COOLDOWN_SEC, USBGuardTrayApp
 from usbguard_gui.decision import dialog_identity
 from usbguard_gui.device import Device, DeviceTarget, Persistence, PresenceEvent
-from usbguard_gui.ui_strings import DEVICE_BRING_UP_NOTICE_TITLE
+from usbguard_gui.ui_strings import DEVICE_BRING_UP_NOTICE_TITLE, DEVICE_LOOKUP_WARNING
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -269,6 +269,152 @@ class TestReconnectBackoff:
 
         fake_client.connection_changed.emit(False)
         assert tray_app._reconnect_timer.interval() == 5000  # backoff restarted
+
+
+class TestPromptsSurviveADaemonRestart:
+    """USBGuard's device numbers restart with the daemon, so a prompt that is
+    open across a restart must not send its choice to the old number."""
+
+    OTHER_RULE = IR_RULE.replace('hash "irhash1"', 'hash "irhash2"').replace('via-port "1-2"', 'via-port "1-4"')
+
+    @staticmethod
+    def _daemon(fake_client, *, up: bool) -> None:
+        fake_client._connected = up
+        fake_client.connection_changed.emit(up)
+
+    @pytest.fixture()
+    def prompts(self, tray_app, fake_client):
+        """Prompts for the devices numbered 1 and 2, and a daemon that just came back."""
+        for number, rule in ((1, IR_RULE), (2, self.OTHER_RULE)):
+            tray_app._on_device_presence_changed(number, PresenceEvent.INSERT, DeviceTarget.BLOCK, rule, {})
+        prompts = tray_app._open_dialogs[1], tray_app._open_dialogs[2]
+        self._daemon(fake_client, up=False)
+        assert all("USBGuard is not running" in p._timeout_label.text() for p in prompts)
+        self._daemon(fake_client, up=True)
+        assert all("Waiting for USBGuard" in p._timeout_label.text() for p in prompts)
+        yield prompts
+        for dialog in list(tray_app._open_dialogs.values()):
+            dialog.close()
+
+    def test_prompts_whose_numbers_were_swapped(self, tray_app, fake_client, prompts) -> None:
+        first, second = prompts
+
+        fake_client.list_devices_correlated.emit(
+            fake_client.fetch_devices_calls[-1],
+            [Device.from_dbus(1, self.OTHER_RULE), Device.from_dbus(2, IR_RULE)],
+        )
+        assert tray_app._open_dialogs == {2: first, 1: second}
+        assert "no action is applied" in first._timeout_label.text()
+        first._on_allow_once()
+        second._on_block_once()
+
+        assert fake_client.apply_policy_calls == [(2, DeviceTarget.ALLOW, Persistence.ONCE),
+                                                  (1, DeviceTarget.BLOCK, Persistence.ONCE)]
+        assert tray_app._open_dialogs == {}
+        assert tray_app._open_dialog_identities == {}
+
+    def test_a_prompt_for_an_allowed_device_closes(self, tray_app, fake_client, prompts) -> None:
+        first, _ = prompts
+        allowed = Device.from_dbus(1, self.OTHER_RULE.replace("block", "allow", 1))
+
+        fake_client.list_devices_correlated.emit(fake_client.fetch_devices_calls[-1],
+                                                 [Device.from_dbus(2, IR_RULE), allowed])
+
+        assert tray_app._open_dialogs == {2: first}
+        assert fake_client.apply_policy_calls == []
+
+    def test_a_prompt_for_an_unplugged_device_waits_for_it(self, tray_app, fake_client, prompts) -> None:
+        first, second = prompts
+        fake_client.list_devices_correlated.emit(fake_client.fetch_devices_calls[-1], [Device.from_dbus(2, IR_RULE)])
+        assert not second.device_present
+
+        tray_app._on_device_presence_changed(5, PresenceEvent.INSERT, DeviceTarget.BLOCK, self.OTHER_RULE, {})
+
+        assert tray_app._open_dialogs == {2: first, 5: second}
+
+    def test_a_prompt_opened_during_the_outage_is_looked_up_too(self, tray_app, fake_client, prompts) -> None:
+        """A failed call can report the outage while the old daemon still sends events."""
+        self._daemon(fake_client, up=False)
+        late = IR_RULE.replace('hash "irhash1"', 'hash "late"').replace('via-port "1-2"', 'via-port "1-7"')
+        tray_app._on_device_presence_changed(3, PresenceEvent.INSERT, DeviceTarget.BLOCK, late, {})
+        prompt = tray_app._open_dialogs[3]
+        self._daemon(fake_client, up=True)
+
+        prompt._on_allow_once()
+        assert fake_client.apply_policy_calls == [], "number 3 may be another device now"
+        fake_client.list_devices_correlated.emit(fake_client.fetch_devices_calls[-1], [Device.from_dbus(6, late)])
+        prompt._on_allow_once()
+
+        assert fake_client.apply_policy_calls == [(6, DeviceTarget.ALLOW, Persistence.ONCE)]
+
+    def test_events_for_the_old_numbers_leave_the_prompts_alone(self, tray_app, fake_client, prompts) -> None:
+        """Before the lookup, number 1 is a new device that has nothing to do with the prompt."""
+        first, second = prompts
+        new = IR_RULE.replace('hash "irhash1"', 'hash "new"').replace('via-port "1-2"', 'via-port "1-7"')
+        tray_app._on_device_presence_changed(1, PresenceEvent.INSERT, DeviceTarget.BLOCK, new, {})
+        third = tray_app._open_dialogs[1]
+        fake_client.device_policy_changed.emit(1, DeviceTarget.BLOCK, DeviceTarget.ALLOW,
+                                               new.replace("block", "allow", 1), 0, {})
+        assert third not in tray_app._open_dialogs.values()
+
+        fake_client.list_devices_correlated.emit(
+            fake_client.fetch_devices_calls[-1],
+            [Device.from_dbus(3, IR_RULE), Device.from_dbus(4, self.OTHER_RULE)],
+        )
+
+        assert tray_app._open_dialogs == {3: first, 4: second}
+
+    def test_a_device_list_choice_before_the_lookup_reaches_the_device(self, tray_app, fake_client, prompts) -> None:
+        first, _ = prompts
+
+        tray_app._apply_user_decision(Device.from_dbus(6, IR_RULE), DeviceTarget.ALLOW, Persistence.ONCE)
+
+        assert fake_client.apply_policy_calls == [(6, DeviceTarget.ALLOW, Persistence.ONCE)]
+        assert first not in tray_app._open_dialogs.values()
+
+    @pytest.mark.parametrize("persistence", [Persistence.ONCE, Persistence.ALWAYS])
+    def test_a_prompt_refuses_a_choice_until_the_lookup_answers(self, tray_app, fake_client, prompts, mocker,
+                                                                persistence: Persistence) -> None:
+        """Held, an Allow Always would only write the rule and leave the connected device blocked."""
+        box = mocker.patch("usbguard_gui.device_dialog.QMessageBox")
+        first, _ = prompts
+
+        first._choose(DeviceTarget.ALLOW, persistence)
+
+        assert box.call_args.args[2] == DEVICE_LOOKUP_WARNING
+        assert first in tray_app._open_dialogs.values()
+        assert fake_client.apply_policy_calls == fake_client.persist_rule_calls == []
+        fake_client.list_devices_correlated.emit(fake_client.fetch_devices_calls[-1], [Device.from_dbus(6, IR_RULE)])
+        first._choose(DeviceTarget.ALLOW, persistence)
+        assert fake_client.apply_policy_calls == [(6, DeviceTarget.ALLOW, persistence)]
+
+    def test_a_choice_for_an_unplugged_device_is_held_after_the_lookup(self, tray_app, fake_client, prompts) -> None:
+        first, _ = prompts
+        fake_client.list_devices_correlated.emit(fake_client.fetch_devices_calls[-1], [])
+        assert "Device disconnected" in first._timeout_label.text()
+
+        first._on_allow_once()
+        tray_app._on_device_presence_changed(6, PresenceEvent.INSERT, DeviceTarget.BLOCK, IR_RULE, {})
+
+        assert fake_client.apply_policy_calls == [(6, DeviceTarget.ALLOW, Persistence.ONCE)]
+
+    def test_a_held_choice_reaches_a_device_that_returned_during_the_outage(self, tray_app, fake_client,
+                                                                            queued_decision) -> None:
+        """The daemon does not report an insertion for a device that it finds at its start."""
+        queued_decision(DeviceTarget.BLOCK, rule=IR_RULE)
+        self._daemon(fake_client, up=False)
+        self._daemon(fake_client, up=True)
+
+        fake_client.list_devices_correlated.emit(fake_client.fetch_devices_calls[-1],
+                                                 [Device.from_dbus(6, IR_RULE.replace("block", "allow", 1))])
+
+        assert fake_client.apply_policy_calls == [(6, DeviceTarget.BLOCK, Persistence.ONCE)]
+
+    def test_a_reconnect_without_prompts_asks_for_nothing(self, fake_client, tray_app) -> None:
+        self._daemon(fake_client, up=False)
+        self._daemon(fake_client, up=True)
+
+        assert fake_client.fetch_devices_calls == []
 
 
 # ---------------------------------------------------------------------------
