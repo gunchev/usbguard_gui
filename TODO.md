@@ -110,19 +110,6 @@
 - [ ] **L10: serialize the revoke with its confirmation fetch.** `apply_device_policy` and
       `fetch_devices` are independent scheduled tasks; if the snapshot precedes the block the
       review is stuck in retry with no UI. Chain the fetch after the apply.
-- [x] **L11: never allow without a record.** `on_screensaver_locked()` allowed with no
-      `_locked_allows` record when `_hid_pending_info` lacked the id (unreachable, but
-      exercised by state injection). The write-only `_live_devices` map was removed 2026-12-08.
-      **Fixed 2027-01-02** with finding 3: a device without its details is not allowed.
-- [x] **L12: gate the device list while the screen is locked.** Its Allow actions stayed live behind a
-      lock. The window is normally covered by the locker, but it is the same Allow surface M5 closed
-      for dialogs. **Fixed 2027-01-02:** the menu disables Allow while the screen is locked, and a
-      menu that is open when it locks closes.
-- [x] **Devices deferred to the unlock prompt were lost when USBGuard restarted behind the lock.** They
-      were kept by device number only, and the numbers restart with the daemon. The device stayed
-      blocked, but the unlock did not prompt for it, or prompted for another blocked device that now
-      had the number. **Fixed 2027-01-02:** they are kept by identity, without a number, so a restart
-      needs no lookup for them.
 
 
 ### Review follow-ups (Low)
@@ -131,8 +118,6 @@ Open findings of `docs/REVIEW-2026-11-15.md`; the details and the suggested fixe
 
 - [ ] **Finding 8, notices:** device names go into tray notification bodies unescaped. Check
       whether each desktop renders markup there, then escape. The prompt itself is fixed.
-- [x] **Finding 9:** two overlapping refreshes can leave the device list empty. **Fixed 2027-01-02:**
-      a rules answer counts only once the current refresh has its devices.
 - [ ] **Finding 12:** the restart after a package update waits for the next event, and fails in
       the first 30 seconds of uptime.
 - [ ] **Finding 13:** some failures reach only the log, such as a decision that is made while the
@@ -165,61 +150,3 @@ Open findings of `docs/REVIEW-2026-11-15.md`; the details and the suggested fixe
 - [ ] `USBGUARD_GUI_LOG` and the place where the log goes are not documented.
 - [ ] The prompt times and the blocked identities are kept until the app ends, without a cap
       (`_last_prompted_at` and `_denied_identities` in `decision.py`).
-
-
-## 1.0
-
-- [x] **Release blocker: check that an active screen saver means a password is required**
-      (`docs/REVIEW-2026-11-15.md` finding 3). The HID flow allowed a keyboard when the screen saver
-      reported active. That was wrong in KDE Plasma's grace period, and by their source the other
-      lockers can also be active without a lock.
-      **Fixed 2027-01-02:** the app asks for a real lock and allows a keyboard only when the locker
-      confirms it. Checked with KDE Plasma's real locker, which ended its grace period. GNOME, LXQt
-      and XFCE are in the test item below, Cinnamon, MATE and light-locker under Post-1.0.
-- [x] **Decide when a quarantined device may be re-allowed by a replug.** A quarantined HID device
-      that reconnects while the screen is unlocked was allowed without a click, and its warning
-      closed (`_handle_quarantine_replug()` in `decision.py`). A malicious device can reconnect by
-      itself, and it worked even when the warning said the password may have been typed into it.
-      `docs/HID-QUARANTINE.md` accepted this as the recovery for a machine with no other input, but
-      the code did it with another keyboard and mouse connected too.
-      Decided 2027-01-02: re-allow only when `_has_other_live_input()` finds nothing else; otherwise
-      the device stays blocked, the warning stays open and the owner clicks Keep.
-- [x] **Allow a keyboard plugged in behind the lock even if an inhibitor is held** (finding 6).
-      During a package update, for example, it stayed blocked until the unlock it was needed for.
-      Decided and **fixed 2027-01-02:** an inhibitor counts only while the screen is unlocked. Behind
-      the lock there is nothing left to lock, and the password gate is in place.
-- [x] **Recover after one failed `Lock()`** (finding 18). A single error or a lock slower than 5
-      seconds turned the automatic HID flow off until the screen locker or the app restarted.
-      **Fixed 2027-01-02:** the app asks `GetActive` again every 5 seconds. A keyboard that waited for
-      the lock is allowed behind it if it came late, and gets the ordinary prompt if it did not come.
-- [x] **Prompt after a `Lock()` that did nothing** (left from finding 18). KDE reports success even
-      when its `lock_screen` action is forbidden, so the keyboard stayed blocked without a prompt.
-      **Fixed 2027-01-02:** the app asks `GetActive` 5 seconds after such a lock, and prompts if the
-      screen is not locked. Checked with KDE Plasma's real locker.
-- [x] **Notice a different locker that appears later** (left from finding 18). The locker was chosen
-      once at startup. **Fixed 2027-01-02:** when it has been off the bus for 5 seconds, the app looks
-      for another one that is already running. While it is on the bus it stays in use.
-- [x] **Ask the rules, not a list of hashes, whether a keyboard is permanently allowed**
-      (`docs/REVIEW-2026-11-15.md` finding 5). The list ignored the port and the rule order. A
-      permanently allowed keyboard moved to another port got no reaction at all, and behind the lock
-      it was allowed without a record, so the unlock neither blocked it again nor warned.
-      **Fixed 2027-01-02:** the first matching rule decides, and an unreadable rule above it counts as
-      "not known". A device that arrives before the first rules answer is still unknown: it starts the
-      automatic flow, which the daemon's own allow cancels.
-- [x] Polkit policy subpackages: `usbguard_gui-policy-open` (recommended default, all local console sessions) +
-      `usbguard_gui-policy-strict` (wheel-only), mutual Conflicts, docs/INSTALL.md trade-off section, both rules kept in `rpm/`
-      for non-RPM installs. No-policy mode = admin password per action (fail-closed, documented).
-      **Done 2027-01-02.** An upgrade gets the open policy, so nothing changes for existing users.
-- [x] Catch-all policy detection: bare `allow`/`reject` rule in the ruleset → persistent tray-tooltip warning +
-      one notification per session + "dead" tray icon variant (second SVG in RPM/theme + dev-mode fallback).
-      **Done 2027-01-02.** Only the first rule without conditions counts, so an `allow` behind a bare `block`
-      is no reason to warn.
-- [x] Test on LXQT (and XFCE if that machine is reachable), and the confirmed lock (finding 3) on
-      GNOME too: plug in a keyboard while the screen is blank but not locked, and while it waits for
-      a delayed lock. The screen must ask for the password before the keyboard works.
-      **Done 2027-01-02** in virtual machines with Fedora 45 (GNOME 51, Xfce 4.20, LXQt 2.5);
-      `docs/VM-TESTS.md` repeats it. GNOME and Xfce lock first. LXQt has no locker that the app can use,
-      so there it only prompts. Found and fixed: GNOME's own rule allowed every device, Xfce started the app
-      before its panel was ready, a blank Xfce screen with locking turned off counted as locked, and Enter or
-      Space kept a keyboard that was disabled after the unlock. Real hardware was not tested.
-- [ ] Release v1.0 (`release.py`).
