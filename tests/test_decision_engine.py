@@ -1097,6 +1097,34 @@ class TestInputBaseline:
 
         assert tray_app._engine._input_baseline is None
 
+    def test_a_lock_that_is_reported_again_keeps_its_baseline(self, tray_app, fake_screensaver, mocker) -> None:
+        """A locker that recovers reports the same lock once more.  A keyboard that
+        was pulled out since then must stay known, or the new one passes for the
+        only keyboard that could type the password."""
+        keyboard = InputNode("input0", "AT keyboard", 0x11, None, True, False, False)
+        read = mocker.patch("usbguard_gui.decision.read_input_inventory", return_value=[keyboard])
+        fake_screensaver._active = True
+        fake_screensaver.active_changed.emit(True)
+
+        read.return_value = []
+        fake_screensaver.active_changed.emit(True)
+        assert tray_app._engine._input_baseline == [keyboard]
+
+        fake_screensaver.active_changed.emit(False)
+        fake_screensaver.active_changed.emit(True)
+        assert tray_app._engine._input_baseline == []
+
+    def test_a_failed_baseline_is_not_read_again(self, tray_app, fake_screensaver, mocker) -> None:
+        """A later inventory says nothing about the moment of the lock."""
+        read = mocker.patch("usbguard_gui.decision.read_input_inventory", return_value=None)
+        fake_screensaver._active = True
+        fake_screensaver.active_changed.emit(True)
+
+        read.return_value = []
+        fake_screensaver.active_changed.emit(True)
+
+        assert tray_app._engine._input_baseline is None
+
 
 class TestPermanentRuleId:
     """The daemon's unsigned sentinels arrive through a signed 32-bit signal."""
