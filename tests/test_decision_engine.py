@@ -1827,6 +1827,54 @@ class TestQuarantineWarningMatchesTheDevice:
         assert fake_client.apply_policy_calls == []
         assert tray_app._quarantine_dialogs[quarantine_key(device)]._btn_keep_once.isEnabled()
 
+    def test_block_always_elsewhere_answers_the_warning(self, tray_app, fake_client, device) -> None:
+        tray_app._apply_user_decision(device, DeviceTarget.BLOCK, Persistence.ALWAYS)
+        assert quarantine_key(device) not in tray_app._quarantine_dialogs
+        fake_client.apply_policy_calls.clear()
+
+        self._event(fake_client, 1, PresenceEvent.REMOVE, device.raw_rule)
+        self._event(fake_client, 2, PresenceEvent.INSERT, device.raw_rule)
+
+        assert fake_client.apply_policy_calls == []
+        assert not tray_app._hid_lock_timer.isActive()
+        assert 2 in tray_app._open_dialogs, "it prompts like any other blocked device"
+        tray_app._open_dialogs[2].close()
+
+    def test_block_once_elsewhere_leaves_the_warning(self, tray_app, fake_client, device) -> None:
+        tray_app._apply_user_decision(device, DeviceTarget.BLOCK, Persistence.ONCE)
+
+        assert quarantine_key(device) in tray_app._quarantine_dialogs
+
+    # --- allowed by something other than the warning --------------------
+
+    @pytest.mark.parametrize("rule_id", [42, 0], ids=["permanent", "temporary"])
+    def test_an_allow_elsewhere_closes_the_warning(self, tray_app, fake_client, device, rule_id: int) -> None:
+        self._allowed(fake_client, 1, device.raw_rule, rule_id)
+
+        assert quarantine_key(device) not in tray_app._quarantine_dialogs
+
+    def test_a_rule_that_allows_the_returning_device_closes_the_warning(self, tray_app, fake_client, device,
+                                                                        mocker) -> None:
+        """USBGuard reports the insertion as blocked and applies the rule after it."""
+        self._other_input(mocker)
+        self._event(fake_client, 1, PresenceEvent.REMOVE, device.raw_rule)
+        self._event(fake_client, 2, PresenceEvent.INSERT, device.raw_rule)
+        assert quarantine_key(device) in tray_app._quarantine_dialogs
+
+        self._allowed(fake_client, 2, device.raw_rule)
+
+        assert quarantine_key(device) not in tray_app._quarantine_dialogs
+
+    def test_the_allow_behind_the_lock_is_no_answer(self, tray_app, fake_client, fake_screensaver, device) -> None:
+        self._event(fake_client, 1, PresenceEvent.REMOVE, device.raw_rule)
+        fake_screensaver._active = True
+        self._event(fake_client, 2, PresenceEvent.INSERT, device.raw_rule)
+        assert fake_client.apply_policy_calls == [(2, DeviceTarget.ALLOW, Persistence.UNCHANGED)]
+
+        self._allowed(fake_client, 2, device.raw_rule, 0)
+
+        assert quarantine_key(device) in tray_app._quarantine_dialogs
+
     # --- an identical unit ----------------------------------------------
 
     def test_an_identical_unit_is_not_a_replug(self, tray_app, fake_client, device, mocker) -> None:
