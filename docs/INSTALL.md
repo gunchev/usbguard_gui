@@ -47,7 +47,8 @@ That was wrong: if you relied on it, switch to the strict policy.
 
 **Remove `/etc/polkit-1/rules.d/70-usbguard_gui.rules` if you have it.** Older versions told you to
 copy it there. It is the open policy, and the strict one has no effect next to it. Packages up to
-version 0.13.1 contain it as well; an upgrade removes that one, and a downgrade brings it back.
+version 0.13.1 install the same rule under `/usr/share/polkit-1/rules.d/`. An upgrade removes that
+one, and a downgrade brings it back.
 
 ### Fedora
 
