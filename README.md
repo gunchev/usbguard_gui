@@ -30,9 +30,10 @@ The app lives in the system tray. Click the icon to open the device list; click 
 close it. When a USB device appears, a dialog offers the actions above, and the same actions
 are available from the device-list context menu.
 
-The polkit rule shipped with the app is worth reading before you install it: it grants
-passwordless USB control to **every active local user**, not only administrators. That is the
-intended convenience on a single-user machine and the wrong default on a shared one.
+By default **every active local user** controls USB devices without a password, not only
+administrators. That is the intended convenience on a single-user machine and the wrong choice
+on a shared one: install the strict policy there, see
+[docs/INSTALL.md](docs/INSTALL.md#choose-a-polkit-policy).
 
 ## Install
 
@@ -63,7 +64,7 @@ too.
 uv tool install .
 ```
 
-Then install the polkit rule and enable the USBGuard services as described in
+Then install one of the two polkit rules and enable the USBGuard services as described in
 [docs/INSTALL.md](docs/INSTALL.md).
 
 ## Documentation
@@ -72,7 +73,7 @@ Then install the polkit rule and enable the USBGuard services as described in
 |---|---|
 | [docs/USAGE.md](docs/USAGE.md) | Every action and its durability, HID devices, screen locking, the device list, and how to recover if you lock yourself out |
 | [docs/HID-QUARANTINE.md](docs/HID-QUARANTINE.md) | HID unlock quarantine design, threat model and residual risks |
-| [docs/INSTALL.md](docs/INSTALL.md) | Requirements, the polkit rule and its trade-off, Fedora and generic installation, auto-update |
+| [docs/INSTALL.md](docs/INSTALL.md) | Requirements, the two polkit policies and their trade-off, Fedora and generic installation, auto-update |
 | [docs/DESIGN.md](docs/DESIGN.md) | Architecture: QThread + asyncio D-Bus integration |
 | [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) | Build, test and release commands |
 | [docs/CREDITS.md](docs/CREDITS.md) | Credits |

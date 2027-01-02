@@ -172,9 +172,10 @@ Open findings of `docs/REVIEW-2026-11-15.md`; the details and the suggested fixe
       **Fixed 2027-01-02:** the first matching rule decides, and an unreadable rule above it counts as
       "not known". A device that arrives before the first rules answer is still unknown: it starts the
       automatic flow, which the daemon's own allow cancels.
-- [ ] Polkit policy subpackages: `usbguard_gui-policy-open` (recommended default, all local console sessions) +
+- [x] Polkit policy subpackages: `usbguard_gui-policy-open` (recommended default, all local console sessions) +
       `usbguard_gui-policy-strict` (wheel-only), mutual Conflicts, docs/INSTALL.md trade-off section, both rules kept in `rpm/`
       for non-RPM installs. No-policy mode = admin password per action (fail-closed, documented).
+      **Done 2027-01-02.** An upgrade gets the open policy, so nothing changes for existing users.
 - [ ] Catch-all policy detection: bare `allow`/`reject` rule in the ruleset → persistent tray-tooltip warning +
       one notification per session + "dead" tray icon variant (second SVG in RPM/theme + dev-mode fallback).
 - [ ] Test on LXQT (and XFCE if that machine is reachable), and the confirmed lock (finding 3) on

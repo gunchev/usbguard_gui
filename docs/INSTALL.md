@@ -8,30 +8,35 @@
 
 ## Installation
 
-### Read this before installing the polkit rule
+### Choose a polkit policy
 
-The app applies USBGuard policy over D-Bus, and polkit gates those calls. The shipped
-`rpm/70-usbguard_gui.rules` — installed by the RPM to `/usr/share/polkit-1/rules.d/`, or
-copied by hand to `/etc/polkit-1/rules.d/` on a manual install — grants **without a password**:
+The app applies USBGuard policy over D-Bus, and polkit gates those calls. Two rules come with
+the app; install one of them, or none:
 
-- `org.usbguard.Devices1.applyDevicePolicy` — allow / block / reject any device
-- `org.usbguard.Policy1.listRules`, `appendRule`, `removeRule`, `getRule` — read and rewrite
-  the entire permanent ruleset
-- `org.usbguard.Devices1.listDevices`
+| Policy | Fedora package | File in `rpm/` | Who needs no password |
+|---|---|---|---|
+| Open (default) | `usbguard_gui-policy-open` | `70-usbguard_gui-open.rules` | every user with a local active session |
+| Strict | `usbguard_gui-policy-strict` | `70-usbguard_gui-strict.rules` | the same, but only members of the `wheel` group |
+| None | neither package | neither file | nobody: every change asks for an administrator's password |
 
-The match condition is `subject.active == true && subject.local == true` — that is **every
-logged-in local user, not only administrators**. On a single-user laptop that is the intended
-convenience: one click per device, no polkit prompt. On a shared or multi-user machine it means
-any local user can authorize any USB device and edit the permanent policy, which defeats the
-point of gating USB access at all.
+A user who needs no password can:
 
-- **Single-user machine:** the rule as shipped is fine.
-- **Multi-user machine:** tighten it before installing — the file's own header shows the edit
-  (`subject.active == true` → `subject.isInGroup("wheel")`).
-- **No rule at all:** polkit falls back to USBGuard's default and every action prompts for an
-  admin password. The app still works, it just prompts.
+- allow, block or reject any device (`org.usbguard.Devices1.applyDevicePolicy`);
+- read and rewrite the whole permanent ruleset (`org.usbguard.Policy1.listRules`, `appendRule`,
+  `removeRule`);
+- list the devices (`org.usbguard.Devices1.listDevices`).
 
-Splitting this into a permissive and a strict policy subpackage is tracked for 1.0 in `TODO.md`.
+**Use the open policy on a machine with a single user.** Each decision is one click. On a shared
+machine it lets any local user authorize any USB device and edit the permanent policy, which
+defeats the point of gating USB access at all.
+
+**Use the strict policy on a shared machine.** Everybody outside the `wheel` group is asked for
+an administrator's password.
+
+**A tighter rule next to the open one has no effect.** Polkit asks the next rule when one gives no
+answer, so the open rule still allows everybody, wherever the other file is. Up to version 0.13.1
+this page said that a tightened copy in `/etc/polkit-1/rules.d/` overrides the packaged rule.
+That was wrong: if you relied on it, switch to the strict policy.
 
 ### Fedora
 
@@ -53,6 +58,15 @@ sudo usbguard generate-policy | sudo tee /etc/usbguard/rules.conf
 systemctl enable --now usbguard.service usbguard-dbus.service
 ```
 
+This installs the open policy, and so does an upgrade from 0.13.1 or older. For the strict one:
+
+```bash
+sudo dnf swap usbguard_gui-policy-open usbguard_gui-policy-strict
+```
+
+For no policy at all, remove the policy package. If your `dnf` does not install weak
+dependencies, no policy is installed until you choose one.
+
 At this point either run `usbguard_gui` or logout and login to get it (KDE only).
 Should work in other desktops with system tray support too.
 Contributions are welcome.
@@ -72,15 +86,15 @@ Install the app itself.
 uv tool install .
 ```
 
-Add the polkit rule — read *Read this before installing the polkit rule* above first; the
-definition grants passwordless USB control to every active local user.
+Install **one** of the two polkit rules, see *Choose a polkit policy* above. If your
+administrators are in another group than `wheel` (Debian and Ubuntu use `sudo`), change the
+group name in the strict rule.
 
 ```bash
-sudo cp rpm/70-usbguard_gui.rules /etc/polkit-1/rules.d/
+sudo cp rpm/70-usbguard_gui-strict.rules /etc/polkit-1/rules.d/
 ```
 
-(`/etc/polkit-1/rules.d/` is the admin-authored location and takes precedence over the
-packaged `/usr/share/polkit-1/rules.d/`, so a tightened copy there overrides the RPM's rule.)
+If you installed `70-usbguard_gui.rules` from an older version, remove it: it is the open policy.
 
 You may also want to install the `dist/usbguard_gui*.desktop' files and the icon.
 

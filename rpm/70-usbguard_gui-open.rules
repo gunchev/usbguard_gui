@@ -1,13 +1,11 @@
-// Polkit rules for usbguard_gui
+// Polkit rules for usbguard_gui: the open policy
 //
 // Allows ALL local active console sessions to manage USB device
 // authorization via the USBGuard D-Bus interface without a password prompt.
 //
-// Install to: /etc/polkit-1/rules.d/70-usbguard_gui.rules
-//
-// To allow only the users in the "wheel" group (i.e. local admins)
-//   replace subject.active == true
-//   with    subject.isInGroup("wheel")
+// On a machine with more than one user, install 70-usbguard_gui-strict.rules
+// INSTEAD of this file.  Polkit asks the next rule when one gives no answer,
+// so with both files installed this one still allows everybody.
 
 polkit.addRule(function(action, subject) {
     var usbguardActions = [

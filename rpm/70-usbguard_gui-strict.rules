@@ -1,0 +1,27 @@
+// Polkit rules for usbguard_gui: the strict policy
+//
+// Allows the local active console sessions of administrators (the "wheel"
+// group; Debian and Ubuntu call it "sudo") to manage USB device authorization
+// via the USBGuard D-Bus interface without a password prompt.  Everybody else
+// needs an administrator's password.
+//
+// Install this INSTEAD of 70-usbguard_gui-open.rules.  Polkit asks the next
+// rule when one gives no answer, so with both files installed the open one
+// still allows everybody.
+
+polkit.addRule(function(action, subject) {
+    var usbguardActions = [
+        "org.usbguard.Devices1.applyDevicePolicy",
+        "org.usbguard.Devices1.listDevices",
+        "org.usbguard.Policy1.listRules",
+        "org.usbguard.Policy1.appendRule",
+        "org.usbguard.Policy1.removeRule",
+        "org.usbguard.Policy1.getRule",
+    ];
+    if (usbguardActions.indexOf(action.id) !== -1 &&
+            subject.active == true &&
+            subject.local == true &&
+            subject.isInGroup("wheel")) {
+        return polkit.Result.YES;
+    }
+});

@@ -226,6 +226,7 @@ tests/
     test_settings.py        # SettingsProtocol conformance
     test_signal_connections.py # no lambdas on signals that outlive the receiver
     test_permanent_rules.py # rules.conf write paths
+    test_polkit_rules.py    # the two polkit policies, run in Qt's JavaScript engine
     test_release.py         # Release scripts
 ```
 
