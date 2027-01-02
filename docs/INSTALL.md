@@ -53,11 +53,13 @@ one, and a downgrade brings it back.
 ### GNOME
 
 **Turn off GNOME's own USB protection, or the app never asks.** At every login GNOME tells
-USBGuard to allow all devices, and the open policy lets it. That holds behind the lock screen too.
+USBGuard to allow all devices. The open policy lets it, and the strict one does for members of
+`wheel`. That holds behind the lock screen too.
 The app shows its gray icon while this rule exists. GNOME's `usb-protection` setting does not
 help: the rule is added even when it is off.
 
-Turn the service off for all users, and have USBGuard forget the rule:
+Turn the service off for all users, and have USBGuard forget the rule. Keep the order: the service
+refuses to stop before the first two commands.
 
 ```bash
 sudo systemctl --global mask org.gnome.SettingsDaemon.UsbProtection.service
@@ -94,7 +96,7 @@ sudo dnf -y install usbguard_gui
 sudo usbguard generate-policy | sudo tee /etc/usbguard/rules.conf
 
 # Start both the main and dbus services. The "usbguard-dbus.service" is enabled by the RPM %post-install scriptlet.
-systemctl enable --now usbguard.service usbguard-dbus.service
+sudo systemctl enable --now usbguard.service usbguard-dbus.service
 ```
 
 This installs the open policy, and so does an upgrade from 0.13.1 or older. For the strict one:

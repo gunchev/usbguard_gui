@@ -38,16 +38,17 @@ DEVICE_INSERTED_NOTICE_TITLE = "New USB device inserted"
 HID_REVOKE_FAILED_NOTICE_TITLE = "HID device could not be disabled"
 HID_KEEP_FAILED_NOTICE_TITLE = "HID device could not be enabled"
 
-# Shown while a rule without conditions covers every device that no other rule
+# Shown while a rule that matches every device decides for each device that no other rule
 # matches, by the target of that rule.  A bare `block` is missing on purpose: it
 # is what USBGuard does anyway, and the app then asks.
 CATCH_ALL_NOTICE_TITLE = "USBGuard does not ask about new devices"
 CATCH_ALL_WARNINGS = {
-    "allow": "Every unknown USB device is allowed, because of an \"allow\" rule without conditions.",
-    "reject": "Every unknown USB device is removed at once, because of a \"reject\" rule without conditions.",
+    "allow": "Every unknown USB device is allowed, because of an \"allow\" rule that matches every device.",
+    "reject": "Every unknown USB device is removed at once, because of a \"reject\" rule that matches every device.",
 }
+# A web address, because the packages do not contain the docs directory.
 CATCH_ALL_GNOME_WARNING = ("Every unknown USB device is allowed, because of a rule that GNOME adds at login. "
-                           "\"GNOME\" in docs/INSTALL.md says how to turn it off.")
+                           "How to turn it off: https://github.com/gunchev/usbguard_gui/blob/master/docs/INSTALL.md#gnome")
 
 # Appended when an ALLOW failed at the kernel's device bring-up (the sysfs write
 # of `authorized=1` came back with an errno) and the app switched the device back

@@ -7,6 +7,8 @@ it plugs keyboards in, types on them, and prints `PASS` or `FAIL` for each case.
 Run it before a release, and after a change to `decision.py`, `screensaver.py`, `gate.py`,
 `device_dialog.py` or the polkit rules.
 
+The computer needs Fedora, 16 GB of memory and 20 GB of free disk space.
+
 You need no graphical session, and nothing happens on your own screen. Your own USB devices and other VMs
 are not touched.
 

@@ -74,8 +74,9 @@ instead of on the next call that happens to fail.
 
 `_SCREENSAVER_SERVICES` is a fixed, ordered tuple of `_ScreensaverService`
 entries: bus name, object path, interface, introspection XML, whether
-`Lock()` takes the away-message argument, and whether the desktop sets logind's
-`LockedHint` for a real lock.  It covers the freedesktop service,
+`Lock()` takes the away-message argument, whether the desktop sets logind's
+`LockedHint` for a real lock, and the xfconf switch that turns locking off on
+Xfce.  It covers the freedesktop service,
 GNOME Shell, Cinnamon, older MATE and xfce4-screensaver.  The freedesktop entry
 comes first, so desktops that provide it keep using it even when another
 desktop's locker happens to be installed.
