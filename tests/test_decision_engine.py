@@ -339,6 +339,52 @@ class TestAllowOnlyBehindAConfirmedLock:
         assert fake_client.apply_policy_calls == [(1, DeviceTarget.ALLOW, Persistence.UNCHANGED)]
 
 
+class TestAllowRefusedBehindTheLock:
+    """The strict polkit policy lets only the wheel group act without a password."""
+
+    @staticmethod
+    def _allow_behind_the_lock(app, client, screensaver) -> str:
+        screensaver._active = True
+        screensaver.active_changed.emit(True)
+        client.device_presence_changed.emit(1, int(PresenceEvent.INSERT), int(DeviceTarget.BLOCK),
+                                            _make_hid_device(1).raw_rule, {})
+        assert client.apply_policy_calls == [(1, DeviceTarget.ALLOW, Persistence.UNCHANGED)]
+        client.apply_policy_calls.clear()
+        return dialog_identity(_make_hid_device(1))
+
+    def test_the_keyboard_is_prompted_for_at_unlock(self, tray_app, fake_client, fake_screensaver) -> None:
+        """There is nothing to revoke, and no warning about a device that was never active."""
+        self._allow_behind_the_lock(tray_app, fake_client, fake_screensaver)
+
+        fake_client.apply_failed.emit(1, "allow", "Not authorized.", True)
+        fake_screensaver._active = False
+        fake_screensaver.active_changed.emit(False)
+        fake_client.list_devices_correlated.emit(fake_client.fetch_devices_calls[-1], [_make_hid_device(1)])
+
+        assert fake_client.apply_policy_calls == []
+        assert set(tray_app._open_dialogs) == {1}
+        assert tray_app._quarantine_dialogs == {}
+
+    @pytest.mark.parametrize(("number", "refused"), [(1, False), (2, True)], ids=["unclear error", "another device"])
+    def test_what_may_be_active_is_still_revoked(self, tray_app, fake_client, fake_screensaver, number,
+                                                 refused) -> None:
+        identity = self._allow_behind_the_lock(tray_app, fake_client, fake_screensaver)
+
+        fake_client.apply_failed.emit(number, "allow", "No reply.", refused)
+
+        assert list(tray_app._engine._locked_allows) == [identity]
+
+    def test_a_refusal_after_the_unlock_leaves_the_running_review_alone(self, tray_app, fake_client,
+                                                                        fake_screensaver) -> None:
+        identity = self._allow_behind_the_lock(tray_app, fake_client, fake_screensaver)
+        fake_screensaver._active = False
+        fake_screensaver.active_changed.emit(False)
+
+        fake_client.apply_failed.emit(1, "block", "Not authorized.", True)
+
+        assert list(tray_app._engine._locked_allows) == [identity]
+
+
 # ---------------------------------------------------------------------------
 # HID auto-allow from list_devices_result requires a locked screen
 # ---------------------------------------------------------------------------

@@ -126,6 +126,50 @@ class TestWhoMayBeAskedForAPassword:
         thread._devices_iface.call_apply_device_policy.assert_awaited_once_with(54, 0, False, flags=MessageFlag.NONE)
 
 
+class TestEveryFailureIsReportedOnce:
+    """A click that had no effect must not look as if it had one."""
+
+    @staticmethod
+    def _thread(policy=None):
+        thread = _stub_thread(policy)
+        reports = []
+        for name in ("apply_failed", "temporary_apply_failed", "permanent_write_failed", "permanent_clear_failed",
+                     "device_bring_up_failed"):
+            getattr(thread, name).connect(lambda *args, name=name: reports.append((name, *args[:3])))
+        return thread, reports
+
+    @pytest.mark.parametrize(("persistence", "rule"), [
+        (Persistence.ALWAYS, BLOCKED_HUB), (Persistence.ALWAYS, None), (Persistence.UNCHANGED, None),
+    ], ids=["always", "always without a rule", "behind the lock"])
+    @pytest.mark.parametrize("error", ["org.freedesktop.DBus.Error.AccessDenied", "org.freedesktop.DBus.Error.Failed",
+                                       "org.freedesktop.DBus.Error.ServiceUnknown"])
+    def test_a_refused_live_change(self, persistence, rule, error):
+        thread, reports = self._thread()
+        thread._devices_iface.call_apply_device_policy.side_effect = DBusError(error, "Not today.")
+
+        _run(thread._do_apply_policy(54, DeviceTarget.ALLOW, persistence, rule))
+
+        assert reports == [("apply_failed", 54, "allow", "Not today.")]
+
+    def test_the_other_reports_stay_alone(self):
+        denied = AsyncMock(side_effect=DBusError("org.freedesktop.DBus.Error.AccessDenied", "Not today."))
+        for persistence, method, rules, report in [
+            (Persistence.ALWAYS, "call_append_rule", [], "permanent_write_failed"),
+            (Persistence.ONCE, "call_remove_rule", [(7, HUB_A)], "permanent_clear_failed"),
+            (Persistence.ONCE, "call_list_rules", [(7, HUB_A)], "permanent_clear_failed"),
+        ]:
+            policy = _FakePolicy(rules)
+            setattr(policy, method, denied)
+            thread, reports = self._thread(policy)
+            _run(thread._do_apply_policy(54, DeviceTarget.ALLOW, persistence, BLOCKED_HUB))
+            assert [name for name, *_ in reports] == [report]
+
+        thread, reports = self._thread()
+        thread._devices_iface.call_apply_device_policy = denied
+        _run(thread._do_apply_policy(54, DeviceTarget.ALLOW, Persistence.ONCE, BLOCKED_HUB))
+        assert [name for name, *_ in reports] == ["temporary_apply_failed"]
+
+
 class TestPermanentAllowAppendsRule:
     """A permanent decision must append, never let USBGuard upsert."""
 

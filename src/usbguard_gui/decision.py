@@ -915,6 +915,20 @@ class DecisionEngine(QObject):
             self._client.apply_device_policy(device.number, DeviceTarget.ALLOW, persistence=Persistence.UNCHANGED)
             self._remember_auto_allow(device, unverified=inventory is None or self._input_baseline is None)
 
+    def on_apply_failed(self, device_id: int, _action: str, _reason: str, refused: bool) -> None:
+        """Have a keyboard that polkit kept blocked behind the lock prompted for.
+
+        The unlock would otherwise revoke it and warn about a device that was
+        never active.  After any error but a refusal it may be active, so that
+        one is still revoked.
+        """
+        if not refused or not self._screensaver.active:
+            return
+        for identity, record in list(self._locked_allows.items()):
+            if record.number == device_id:
+                del self._locked_allows[identity]
+                self._screensaver_pending_devices.add(identity)
+
     def on_lock_availability_changed(self, available: bool) -> None:
         """Track lock availability; notice the user on the first confirmed
         report of a problem or on an actual transition.

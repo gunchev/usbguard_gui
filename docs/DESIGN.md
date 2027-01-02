@@ -158,6 +158,7 @@ src/usbguard_gui/introspection/
 | `permanent_clear_failed`  | `int, str, str, bool` (device_id, action, reason, partial) | a failed `Once` clear, with whether any rules were removed |
 | `temporary_apply_failed`  | `int, str, str, bool` (device_id, action, reason, policy_changed) | a failed live `Once` action after the clear succeeded |
 | `device_bring_up_failed`  | `int, str, str` (device_id, action, explanation) | the device itself would not come up on a path `temporary_apply_failed` does not cover (`Always`, the lock-flow allow) |
+| `apply_failed`            | `int, str, str, bool` (device_id, action, reason, refused) | any other failed live change (`Always`, the lock-flow allow); `refused`: polkit said no, so nothing happened |
 | `permanent_rule_remains`  | `int, str, str` (device_id, action, rule) | a broader rule a `Once` choice deliberately leaves intact |
 
 `list_devices()` and `fetch_devices()` hit the same D-Bus call; they differ in
@@ -279,7 +280,7 @@ the decision entry points (`on_device_inserted`, `on_device_allowed`,
 `on_device_removed`, `apply_pending_decision`, `apply_user_decision`,
 `cancel_pending_device`, `lock_for_pending_hid`,
 `retry_pending_unlock_cycles`, `forget_device_numbers`, `relocate_devices`,
-`on_hid_treatment_changed`) and four accessors (`has_pending_hid`,
+`on_hid_treatment_changed`, `on_apply_failed`) and four accessors (`has_pending_hid`,
 `needs_relocation`, `last_prompted`, `mark_prompted`).  The
 underscore state is the engine's own.
 

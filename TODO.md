@@ -134,8 +134,8 @@ Open findings of `docs/REVIEW-2026-11-15.md`; the details and the suggested fixe
       a rules answer counts only once the current refresh has its devices.
 - [ ] **Finding 12:** the restart after a package update waits for the next event, and fails in
       the first 30 seconds of uptime.
-- [ ] **Finding 13:** some failures reach only the log, such as a polkit denial on an `Always`
-      decision.
+- [ ] **Finding 13:** some failures reach only the log, such as a decision that is made while the
+      daemon is away. **Fixed 2027-01-02:** a refused or failed live change is shown.
 - [ ] **Finding 14:** a rolled-back permanent rule is restored at the end of the ruleset, where a
       broader rule may shadow it.
 - [ ] **Finding 15:** a device that changes its serial on every connect gets a new prompt each
