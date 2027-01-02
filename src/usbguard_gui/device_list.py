@@ -197,7 +197,8 @@ class DeviceListWindow(QMainWindow):
         # (which test runs would otherwise overwrite with offscreen geometry).
         self._settings = settings if settings is not None else QSettings("usbguard_gui", "device_list")
         self._refresh_pending = False
-        self._pending_devices: list[Device] = []
+        # None until the devices of this refresh are here.
+        self._pending_devices: list[Device] | None = None
         self.setWindowTitle("USBGuard — Devices")
         self.resize(900, 500)
 
@@ -265,7 +266,7 @@ class DeviceListWindow(QMainWindow):
 
     def _do_refresh(self) -> None:
         self._refresh_pending = True
-        self._pending_devices = []
+        self._pending_devices = None
         self._client.list_devices()
 
     def _on_list_devices_result(self, devices: list[Device] | None) -> None:
@@ -283,7 +284,9 @@ class DeviceListWindow(QMainWindow):
         self._client.list_rules()
 
     def _on_list_rules_result(self, rules: list[tuple[int, str]] | None) -> None:
-        if not self._refresh_pending:
+        # Rules that arrive before the devices answer someone else's request: the
+        # app's own on a reconnect, or an earlier refresh that this one replaced.
+        if not self._refresh_pending or self._pending_devices is None:
             return
         if rules is None:
             # A failed read is not an empty ruleset: keep the table we have

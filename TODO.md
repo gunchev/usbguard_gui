@@ -116,7 +116,8 @@ Open findings of `docs/REVIEW-2026-11-15.md`; the details and the suggested fixe
 
 - [ ] **Finding 8, notices:** device names go into tray notification bodies unescaped. Check
       whether each desktop renders markup there, then escape. The prompt itself is fixed.
-- [ ] **Finding 9:** two overlapping refreshes can leave the device list empty.
+- [x] **Finding 9:** two overlapping refreshes can leave the device list empty. **Fixed 2027-01-02:**
+      a rules answer counts only once the current refresh has its devices.
 - [ ] **Finding 12:** the restart after a package update waits for the next event, and fails in
       the first 30 seconds of uptime.
 - [ ] **Finding 13:** some failures reach only the log, such as a polkit denial on an `Always`
