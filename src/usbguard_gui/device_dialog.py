@@ -356,6 +356,10 @@ class QuarantineDialog(QDialog):
         for button in buttons:
             button.setAutoDefault(False)
         layout.addLayout(_button_row(*buttons))
+        # Otherwise the first button has the focus, and a Space that was meant for
+        # another window keeps the device.  Tab still reaches the buttons.
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.setFocus()
 
         self._btn_keep_once.clicked.connect(lambda: self.keep_once.emit())
         self._btn_keep_always.clicked.connect(lambda: self.keep_always.emit())

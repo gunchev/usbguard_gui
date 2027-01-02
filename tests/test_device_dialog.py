@@ -248,6 +248,20 @@ class TestQuarantineDialog:
             assert not button.isDefault()
             assert not button.autoDefault()
 
+    @pytest.mark.parametrize("key", [Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space])
+    def test_a_stray_key_decides_nothing(self, qapp, qtbot, key) -> None:
+        """Qt picks a default button, and the one with the focus, only when the dialog is shown."""
+        dialog = self._dialog(qtbot)
+        decisions: list[str] = []
+        dialog.keep_once.connect(lambda: decisions.append("keep once"))
+        dialog.keep_always.connect(lambda: decisions.append("keep always"))
+        dialog.block_always.connect(lambda: decisions.append("block always"))
+        dialog.show()
+
+        qtbot.keyClick(dialog.focusWidget() or dialog, key)
+
+        assert decisions == []
+
     def test_the_buttons_keep_their_order(self, desktop_style, qapp, qtbot) -> None:
         assert _buttons_from_left(self._dialog(qtbot)) == ["Keep Once", "Keep Always", "Block Always"]
 
