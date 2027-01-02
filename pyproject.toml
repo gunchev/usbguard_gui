@@ -14,7 +14,7 @@ authors = [
 ]
 keywords = ["usbguard", "usb", "security", "kde", "qt", "system-tray"]
 classifiers = [
-    "Development Status :: 4 - Beta",
+    "Development Status :: 5 - Production/Stable",
     "Environment :: X11 Applications :: Qt",
     "Intended Audience :: System Administrators",
     "Operating System :: POSIX :: Linux",
