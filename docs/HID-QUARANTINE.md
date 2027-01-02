@@ -117,8 +117,8 @@ the last number, name, id, port, parent hash and an `unplugged` flag.
 | **Armed** | An auto-allow behind the lock: insert-while-locked (only-keyboard case), the lock-flow allow, or the snapshot safety net | Allowed while the screen is locked | Unlock → **Quarantined** or **exempt**; REMOVE before unlock → drop the entry |
 | **Quarantined** | Unlock, after the block is confirmed, device still present, exemption not applicable | Blocked (`BLOCK/UNCHANGED`) | REMOVE → **Quarantined-absent**; Block click (Always only) → **Resolved (blocked)**; Keep click (Once/Always) → **Resolved (kept)** |
 | **Quarantined-absent** | REMOVE after quarantine | Gone; entry survives | INSERT same identity while unlocked, no other live input → **Replugged** (allowed, bypassing the five-second lock flow); the same with another live input or a permanent block rule → back to **Quarantined**, still blocked, the warning now targets the returned instance; tray notice if the port differs in both cases; INSERT while locked → normal flow, entry stays; Block click → resolved |
-| **Resolved (blocked)** | Block click — always Block Always | Permanent block rule; from Quarantined-absent it is synthesized from the stored identity (no live device number — the durable-write path, not `apply_device_policy`) | — |
-| **Resolved (kept)** | Keep click | Once: `ALLOW/UNCHANGED`, leaves no trace. Always: a permanent allow rule | Once: a later auto-allow → **Armed** again. Always: future insertions arrive already allowed and never arm |
+| **Resolved (blocked)** | Block click — always Block Always, here or in the device list | Permanent block rule; from Quarantined-absent it is synthesized from the stored identity (no live device number — the durable-write path, not `apply_device_policy`) | — |
+| **Resolved (kept)** | Keep click, or the device is allowed by a rule or from the device list | Once: `ALLOW/UNCHANGED`, leaves no trace. Always: a permanent allow rule | Once: a later auto-allow → **Armed** again. Always: future insertions arrive already allowed and never arm |
 
 The quarantine survives REMOVE: pending-decision state is per-incarnation
 (`cancel_pending_device`), while quarantine entries live in the identity-keyed map and are
@@ -127,6 +127,9 @@ presence handler with the device's rule string, from which the identity is recov
 replug while the screen is locked is not confirmation — the normal flow runs, the entry
 stays, the next unlock re-evaluates. An INSERT on another port while the warned device is
 still present is not a replug but a second, identical unit, and takes the normal flow too.
+
+USBGuard reports an INSERT before it applies its policy, so the INSERT of a device that a
+rule allows still says blocked. The policy change that follows closes the warning.
 
 ### 3.4 The lock-time baseline and the union rule
 

@@ -157,6 +157,8 @@ persistent window — no timeout, no Escape, no default Allow — lists it with 
 users want this; it ends the warnings for good) and **Block Always** (a permanent block
 rule). If the USBGuard daemon is disconnected when you choose, nothing is applied: a
 notice says so and the window stays open for another try.
+The window closes by itself if a rule or the device
+list allows the device, or if you choose **Block Always** in the device list.
 
 **If the blocked device is your only input**, unplug it and plug it back in: the replug —
 same port or another — re-allows it, and the window says so. With another keyboard, mouse,

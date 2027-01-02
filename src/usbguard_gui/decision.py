@@ -501,6 +501,10 @@ class DecisionEngine(QObject):
         answer, unless they already answered with a permanent block.  While the
         screen is locked it is never confirmation: the normal flow runs and the
         entry stays for the next unlock.
+
+        `target` is the kernel's state, because USBGuard reports an insertion
+        before it applies its policy.  A rule that allows the device shows up
+        right after this, in `on_device_allowed`.
         """
         key = quarantine_key(device)
         entry = self._quarantined.get(key)
@@ -520,8 +524,8 @@ class DecisionEngine(QObject):
                 NOTIFY_WARNING,
                 10000,
             )
-        # A device the policy already allows needs no answer: fall through and
-        # close the warning, which would otherwise claim it is disabled.
+        # A device that is already live needs no answer: fall through and close
+        # the warning, which would otherwise claim it is disabled.
         if target != int(DeviceTarget.ALLOW) and (self._hid_flow_suppressed_by_rule(device)
                                                   or self._has_other_live_input(device)):
             log.info("Quarantined HID device %s returned as id %d -- it stays blocked until the "
@@ -960,6 +964,9 @@ class DecisionEngine(QObject):
             key = quarantine_key(device)
             if target is DeviceTarget.BLOCK:
                 self._denied_identities.add(key)
+                if self._warned_about(device) is not None:
+                    # The same answer as the warning's own Block Always.
+                    self._resolve_quarantine(key)
             elif target is DeviceTarget.ALLOW:
                 self._denied_identities.discard(key)
         if target is DeviceTarget.ALLOW:
@@ -1001,6 +1008,10 @@ class DecisionEngine(QObject):
             self._permanent_allow_hashes.add(device.hash)
             self._locked_allows.pop(dialog_identity(device), None)
             self._denied_identities.discard(quarantine_key(device))
+        # A warning that the device is disabled is now wrong, unless the allow is
+        # the app's own behind the lock: that one is reviewed at unlock.
+        if self._warned_about(device) is not None and dialog_identity(device) not in self._locked_allows:
+            self._resolve_quarantine(quarantine_key(device))
 
     def on_device_inserted(self, device: Device, target: int) -> None:
         """React to a new insertion: replay held decisions, run the HID
