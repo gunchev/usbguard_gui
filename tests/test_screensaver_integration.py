@@ -18,15 +18,16 @@ import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
+from pathlib import Path
 
 import pytest
-from dbus_fast import BusType, DBusError
+from dbus_fast import BusType, DBusError, Variant
 from dbus_fast.aio import MessageBus
-from dbus_fast.annotations import DBusBool, DBusStr
+from dbus_fast.annotations import DBusBool, DBusStr, DBusVariant
 from dbus_fast.service import ServiceInterface, method
 from dbus_fast.service import signal as dbus_signal
 
-from usbguard_gui.screensaver import ScreensaverMonitor
+from usbguard_gui.screensaver import XFCONF_BUS_NAME, XFCONF_IFACE, XFCONF_PATH, ScreensaverMonitor
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -111,6 +112,19 @@ class _NotSupportedStub(ServiceInterface):
         return active
 
 
+class _XfconfStub(ServiceInterface):
+    """Xfce's settings, which say whether the screen saver may lock the screen."""
+
+    def __init__(self, owner: _StubLocker) -> None:
+        super().__init__(XFCONF_IFACE)
+        self._owner = owner
+
+    @method()
+    def GetProperty(self, channel: DBusStr, setting: DBusStr) -> DBusVariant:
+        assert (channel, setting) == ("xfce4-screensaver", "/lock/enabled")
+        return Variant("b", self._owner.locking_on)
+
+
 class _StubLocker(threading.Thread):
     """Export one stub locker on its own asyncio loop until stopped."""
 
@@ -121,6 +135,7 @@ class _StubLocker(threading.Thread):
         self.lock_called = threading.Event()
         self.lock_args: tuple[str, ...] = ()
         self.lock_fails = False
+        self.locking_on = True
         self.active = False
         self._loop: asyncio.AbstractEventLoop | None = None
         self._stop_event: asyncio.Event | None = None
@@ -143,6 +158,9 @@ class _StubLocker(threading.Thread):
         else:
             stub = _NoArgLockStub(self.spec.interface, self)
         bus.export(self.spec.path, stub)
+        if self.spec == _XFCE:
+            bus.export(XFCONF_PATH, _XfconfStub(self))
+            await bus.request_name(XFCONF_BUS_NAME)
         await bus.request_name(self.spec.bus_name)
         self._stub = stub
         self._loop = asyncio.get_running_loop()
@@ -185,11 +203,29 @@ def _running_lockers(specs: list[_LockerSpec]) -> Iterator[list[_StubLocker]]:
             stub.stop()
 
 
+# Without service directories, unlike --session: the bus would start the real
+# services of the computer that runs the tests, which CI does not have.
+_BUS_CONFIG = """<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
+<busconfig>
+  <type>session</type>
+  <listen>unix:tmpdir=/tmp</listen>
+  <policy context="default">
+    <allow send_destination="*" eavesdrop="true"/>
+    <allow eavesdrop="true"/>
+    <allow own="*"/>
+  </policy>
+</busconfig>
+"""
+
+
 @pytest.fixture()
-def private_session_bus(monkeypatch: pytest.MonkeyPatch) -> Iterator[str]:
+def private_session_bus(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[str]:
     """Start a throw-away session bus and point dbus-fast at it."""
+    config = tmp_path / "bus.conf"
+    config.write_text(_BUS_CONFIG)
     result = subprocess.run(
-        ["dbus-daemon", "--session", "--fork", "--print-address=1", "--print-pid=1"],
+        ["dbus-daemon", "--config-file", str(config), "--fork", "--print-address=1", "--print-pid=1"],
         check=True, capture_output=True, text=True, timeout=10,
     )
     address, pid_text = result.stdout.strip().splitlines()[:2]
@@ -276,6 +312,24 @@ def test_an_active_screen_is_locked_before_it_is_confirmed(qtbot, private_sessio
 
             assert answer.args == [True]
             assert stubs[0].lock_called.is_set()
+        finally:
+            monitor.stop()
+
+
+def test_xfce_with_locking_turned_off_is_not_confirmed(qtbot, private_session_bus, monkeypatch):
+    monkeypatch.setattr("usbguard_gui.screensaver._LOCK_SETTLE_TIME", 0.1)
+    with _running_lockers([_XFCE]) as stubs:
+        stubs[0].locking_on = False
+        stubs[0].active = True
+        monitor = ScreensaverMonitor()
+        try:
+            monitor.connect()
+            qtbot.waitUntil(lambda: monitor.active, timeout=5000)
+
+            with qtbot.waitSignal(monitor.lock_confirmed, timeout=5000) as answer:
+                monitor.confirm_lock()
+
+            assert answer.args == [False]
         finally:
             monitor.stop()
 
