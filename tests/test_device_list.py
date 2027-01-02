@@ -7,7 +7,7 @@ from typing import ClassVar
 
 import pytest
 from fakes import _FakeClient, _FakeScreensaver, _FakeSettings
-from PyQt6.QtCore import QPoint, QSettings, Qt
+from PyQt6.QtCore import QCoreApplication, QEvent, QPoint, QSettings, Qt
 
 from usbguard_gui import device_list
 from usbguard_gui.device import Device, DeviceTarget, Persistence
@@ -431,6 +431,22 @@ class TestMenuBehindTheLock:
 
     def test_an_unlock_leaves_an_open_menu_alone(self, open_menu, screensaver) -> None:
         assert open_menu(lambda: self._screen(screensaver, locked=False))[1] == []
+
+
+def test_a_closed_menu_is_not_kept(window, client, monkeypatch) -> None:
+    """The window lives as long as the app, and a menu is its child: without an
+    explicit delete every right-click left one behind, with its device data."""
+    window._request_refresh()
+    client.list_devices_result.emit([_make_device(1)])
+    client.list_rules_result.emit([])
+    window._view.selectRow(0)
+    monkeypatch.setattr(device_list.QMenu, "exec", lambda *_args: None)
+
+    for _ in range(3):
+        window._show_context_menu(QPoint(0, 0))
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+    assert window.findChildren(device_list.QMenu) == []
 
 
 class TestPersistenceColumn:
