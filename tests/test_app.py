@@ -860,7 +860,7 @@ class TestFailedChangeNotice:
         show.assert_called_once()
         title, body, icon = show.call_args.args[:3]
         assert title == DECISION_NOT_APPLIED_NOTICE_TITLE
-        assert body == "The block for device 54 did not take effect.\nNot authorized."
+        assert body == "The block for device 54 failed.\nNot authorized."
         assert icon == QSystemTrayIcon.MessageIcon.Warning
 
 
