@@ -171,7 +171,9 @@ class DecisionEngine(QObject):
         # again, which is exactly what "block this even though it was only
         # plugged in for a second" means.
         self._pending_decisions: dict[str, tuple[DeviceTarget, Persistence]] = {}
-        self._screensaver_pending_devices: set[int] = set()
+        # Identities of the devices that wait for the unlock prompt, here and in
+        # the cycles below.  Not their numbers: those restart with the daemon.
+        self._screensaver_pending_devices: set[str] = set()
         self._hid_pending_devices: set[int] = set()
         # Device behind each pending HID id, so an allow issued on lock can be
         # remembered as a specific device (identity, port) rather than a
@@ -195,7 +197,7 @@ class DecisionEngine(QObject):
         # cycle could be matched against somebody else's (or a later cycle's)
         # snapshot and its prompt silently dropped.  Keyed by id, a cycle is
         # resolved only by its own snapshot, arriving in any order.
-        self._pending_unlock_cycles: dict[int, set[int]] = {}
+        self._pending_unlock_cycles: dict[int, set[str]] = {}
         # Review lists carried by the same correlated fetch, keyed by the same
         # request id.
         self._pending_review_cycles: dict[int, _UnlockReview] = {}
@@ -240,7 +242,7 @@ class DecisionEngine(QObject):
         """Start the prompt cooldown for this identity."""
         self._last_prompted_at[identity] = at
 
-    def _register_unlock_cycle(self, device_ids: set[int], review: _UnlockReview | None = None) -> int:
+    def _register_unlock_cycle(self, identities: set[str], review: _UnlockReview | None = None) -> int:
         """Record one deferred-unlock cycle and return the request id its fetch
         must carry.
 
@@ -255,7 +257,7 @@ class DecisionEngine(QObject):
         """
         cycle_id = self._next_unlock_cycle_id
         self._next_unlock_cycle_id += 1
-        self._pending_unlock_cycles[cycle_id] = set(device_ids)
+        self._pending_unlock_cycles[cycle_id] = set(identities)
         if review:
             self._pending_review_cycles[cycle_id] = review
         while len(self._pending_unlock_cycles) > MAX_PENDING_UNLOCK_CYCLES:
@@ -263,7 +265,7 @@ class DecisionEngine(QObject):
             dropped = self._pending_unlock_cycles.pop(oldest)
             self._pending_review_cycles.pop(oldest, None)
             log.warning(
-                "Unlock-cycle queue full (%d) — dropping the oldest pending set (%d id(s)); "
+                "Unlock-cycle queue full (%d) — dropping the oldest pending set (%d device(s)); "
                 "those devices stay blocked",
                 MAX_PENDING_UNLOCK_CYCLES,
                 len(dropped),
@@ -378,9 +380,9 @@ class DecisionEngine(QObject):
                 self._relocate(devices)
             return
 
-        pending_ids = self._pending_unlock_cycles.pop(request_id, None)
+        waiting = self._pending_unlock_cycles.pop(request_id, None)
         review = self._pending_review_cycles.pop(request_id, None)
-        if pending_ids is None and review is None:
+        if waiting is None and review is None:
             return
 
         if devices is None:
@@ -391,14 +393,14 @@ class DecisionEngine(QObject):
             # returns — see retry_pending_unlock_cycles().  An empty list is
             # the daemon's real answer (nothing on the bus) and resolves the
             # cycle.
-            if pending_ids is not None:
-                self._pending_unlock_cycles[request_id] = pending_ids
+            if waiting is not None:
+                self._pending_unlock_cycles[request_id] = waiting
             if review is not None:
                 self._pending_review_cycles[request_id] = review
             return
 
-        if pending_ids:
-            pending_devices = [d for d in devices if d.number in pending_ids and not d.is_allowed()]
+        if waiting:
+            pending_devices = [d for d in devices if dialog_identity(d) in waiting and not d.is_allowed()]
             if pending_devices:
                 count = len(pending_devices)
                 names = "\n".join(f"  - {d.name or d.id} ({d.class_description_string()})"
@@ -453,28 +455,29 @@ class DecisionEngine(QObject):
                 if armed or not self._armed_device_may_be_only_keyboard(device, inventory):
                     log.info("HID device %d is not the first possible only-keyboard -- deferring it",
                              device_number)
-                    self._screensaver_pending_devices.add(device_number)
+                    self._screensaver_pending_devices.add(dialog_identity(device))
                     continue
                 self._client.apply_device_policy(device_number, DeviceTarget.ALLOW,
                                                  persistence=Persistence.UNCHANGED)
                 self._remember_auto_allow(device, unverified=inventory is None)
                 armed = True
 
-    def cancel_pending_device(self, device_id: int) -> None:
+    def cancel_pending_device(self, device: Device) -> None:
         """Invalidate deferred work and outstanding snapshots for one incarnation."""
-        self._hid_pending_devices.discard(device_id)
-        self._hid_pending_info.pop(device_id, None)
-        self._screensaver_pending_devices.discard(device_id)
-        for cycle_id, pending_ids in list(self._pending_unlock_cycles.items()):
-            pending_ids.discard(device_id)
+        identity = dialog_identity(device)
+        self._hid_pending_devices.discard(device.number)
+        self._hid_pending_info.pop(device.number, None)
+        self._screensaver_pending_devices.discard(identity)
+        for cycle_id, waiting in list(self._pending_unlock_cycles.items()):
+            waiting.discard(identity)
             review = self._pending_review_cycles.get(cycle_id)
             if review is not None:
-                for identity, record in list(review.allows.items()):
-                    if record.number == device_id:
-                        del review.allows[identity]
+                for allowed, record in list(review.allows.items()):
+                    if record.number == device.number:
+                        del review.allows[allowed]
                 if not review.allows:
                     del self._pending_review_cycles[cycle_id]
-            if not pending_ids and cycle_id not in self._pending_review_cycles:
+            if not waiting and cycle_id not in self._pending_review_cycles:
                 del self._pending_unlock_cycles[cycle_id]
 
     def on_device_removed(self, device: Device) -> None:
@@ -676,15 +679,14 @@ class DecisionEngine(QObject):
         disabled, locking unavailable or failed).  A locked screen defers to the
         unlock summary; an unlocked one can prompt at once.
         """
-        pending = list(self._hid_pending_devices)
-        devices = {number: self._hid_pending_info.get(number) for number in pending}
+        devices = [device for number, device in self._hid_pending_info.items() if number in self._hid_pending_devices]
         self._hid_pending_devices = set()
         self._hid_pending_info.clear()
-        for number in pending:
+        for device in devices:
             if self._screensaver.active:
-                self._screensaver_pending_devices.add(number)
-            elif prompt_now and devices[number] is not None:
-                self.show_dialog.emit(devices[number], PROMPT_TIMEOUT)
+                self._screensaver_pending_devices.add(dialog_identity(device))
+            elif prompt_now:
+                self.show_dialog.emit(device, PROMPT_TIMEOUT)
 
     def _remember_auto_allow(self, device: Device, *, unverified: bool) -> None:
         """Remember a temporary HID allow made behind the lock.
@@ -903,7 +905,8 @@ class DecisionEngine(QObject):
                          and not self._armed_device_may_be_only_keyboard(device, self._input_baseline)):
                 log.info("HID device %d is not the first possible only-keyboard -- deferring it",
                          device_number)
-                self._screensaver_pending_devices.add(device_number)
+                if device is not None:
+                    self._screensaver_pending_devices.add(dialog_identity(device))
                 continue
             self._client.apply_device_policy(device_number, DeviceTarget.ALLOW, persistence=Persistence.UNCHANGED)
             armed = True
@@ -1278,7 +1281,7 @@ class DecisionEngine(QObject):
 
         # Non-HID device: defer while screen is locked, otherwise prompt.
         if self._screensaver.active:
-            self._screensaver_pending_devices.add(device.number)
+            self._screensaver_pending_devices.add(dialog_identity(device))
             log.info("Device %d inserted while screen locked, deferring", device.number)
             return
 

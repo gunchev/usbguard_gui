@@ -349,8 +349,9 @@ class USBGuardTrayApp:
                     dialog.set_device_present(False)
                 # Drop the device from any pending set — it is gone, so it must
                 # neither be auto-allowed on lock nor prompted for on unlock.
-                self._cancel_pending_device(device_id)
-                self._engine.on_device_removed(Device.from_dbus(device_id, device_rule))
+                removed = Device.from_dbus(device_id, device_rule)
+                self._cancel_pending_device(removed)
+                self._engine.on_device_removed(removed)
                 return
 
             # Only react to new insertions — PRESENT fires for devices already
@@ -390,7 +391,7 @@ class USBGuardTrayApp:
                 # deferred lock; the engine drops the cooldown and checks its
                 # rules.  The two touch disjoint state, so running the
                 # cancellation first loses nothing.
-                self._cancel_pending_device(device_id)
+                self._cancel_pending_device(d)
                 self._engine.on_device_allowed(d, rule_id)
         except Exception as e:
             log.exception("Error in _on_device_policy_changed for device %d: %s", device_id, e)
@@ -406,12 +407,12 @@ class USBGuardTrayApp:
         if not self._hid_lock_timer.isActive():
             self._hid_lock_timer.start(HID_LOCK_NOTIFY_DELAY_MS)
 
-    def _cancel_pending_device(self, device_id: int) -> None:
+    def _cancel_pending_device(self, device: Device) -> None:
         """Invalidate deferred work for one incarnation and stop the deferred
         lock once nothing awaits it (the QTimer lives app-side)."""
-        self._engine.cancel_pending_device(device_id)
+        self._engine.cancel_pending_device(device)
         if not self._engine.has_pending_hid and self._hid_lock_timer.isActive():
-            log.info("Device %d no longer awaits HID handling -- cancelling scheduled lock", device_id)
+            log.info("Device %d no longer awaits HID handling -- cancelling scheduled lock", device.number)
             self._hid_lock_timer.stop()
 
     def _on_engine_notify(self, title: str, body: str, icon: str, timeout: int) -> None:
@@ -597,7 +598,7 @@ class USBGuardTrayApp:
             dialog.close()
         # Clear the pending sets and stop the deferred lock first; the engine
         # then drops the queued choice and dispatches to the daemon.
-        self._cancel_pending_device(device.number)
+        self._cancel_pending_device(device)
         self._engine.apply_user_decision(device, target, persistence, device_present)
 
     def _show_device_list(self) -> None:
