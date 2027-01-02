@@ -31,7 +31,14 @@ machine it lets any local user authorize any USB device and edit the permanent p
 defeats the point of gating USB access at all.
 
 **Use the strict policy on a shared machine.** Everybody outside the `wheel` group is asked for
-an administrator's password.
+an administrator's password, once for each step: changing the device, removing its old rule and
+adding the new one. USBGuard answers no other request while such a window is open, so further
+decisions take effect after it.
+
+**Without the right to act without a password, no keyboard is allowed behind the lock.** Nobody
+could enter the password there. These users cannot unlock the screen with a keyboard that they
+have just plugged in; they are prompted for it after the unlock. If they need this, add them to
+the `wheel` group.
 
 **A tighter rule next to the open one has no effect.** Polkit asks the next rule when one gives no
 answer, so the open rule still allows everybody, wherever the other file is. Up to version 0.13.1

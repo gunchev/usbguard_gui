@@ -205,6 +205,10 @@ Automatic `UNCHANGED` live authorizations do not acquire the policy lock: a
 lock-screen keyboard must not wait behind a durable-write polkit prompt, and
 those authorizations never mutate the permanent ruleset.
 
+Calls that follow a click carry D-Bus's `ALLOW_INTERACTIVE_AUTHORIZATION` flag.  Without it
+USBGuard has polkit refuse at once instead of asking for a password.  `UNCHANGED` calls are the
+app's own and do not carry it: behind the lock nobody could answer.
+
 `Once` clears device-specific permanent rules before changing the live target. A
 failed clear emits `permanent_clear_failed`; its flag distinguishes a total failure
 from a partial deletion. If the clear succeeds but the live action fails,
