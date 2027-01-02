@@ -228,6 +228,8 @@ tests/
     test_permanent_rules.py # rules.conf write paths
     test_polkit_rules.py    # the two polkit policies, run in Qt's JavaScript engine
     test_release.py         # Release scripts
+    vm/vmtest.py            # tests on real GNOME, Xfce and LXQt in VMs; not part of `make check`
+    vm/guest/               # what vmtest.py runs inside the VMs
 ```
 
 ## Where things are documented
@@ -239,6 +241,7 @@ tests/
 | `docs/INSTALL.md` | requirements, polkit rule, Fedora/generic install, auto-update |
 | `docs/DESIGN.md` | QThread + asyncio architecture, signal contracts, introspection XML, testability seams |
 | `docs/HID-QUARANTINE.md` | the HID unlock-quarantine design: assumptions (incl. A10 — unlock is done by typing a password), the three moments, use cases, corner cases, and what a rogue device can and cannot do |
+| `docs/VM-TESTS.md` | how to test on real GNOME, Xfce and LXQt in virtual machines, step by step; run it before a release and after changes to the lock flow |
 | `docs/pam-lite.md` | the post-1.0 PAM-lite design note — the optional strong-unlock hook, its placement risks, and the armed-list persistence upgrade path |
 | `docs/REVIEW-*.md` | the current review: findings, stated assumptions, and what was carried forward. Superseded reports are removed and live in git history (`git log --diff-filter=D -- docs/`) |
 | `TODO.md` | **open work only**, versioned roadmap — completed items move to `DONE.md` at every release |
