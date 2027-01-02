@@ -125,7 +125,8 @@ The quarantine survives REMOVE: pending-decision state is per-incarnation
 updated by a dedicated `on_device_removed` entry point — REMOVE arrives at the app's
 presence handler with the device's rule string, from which the identity is recovered. A
 replug while the screen is locked is not confirmation — the normal flow runs, the entry
-stays, the next unlock re-evaluates.
+stays, the next unlock re-evaluates. An INSERT on another port while the warned device is
+still present is not a replug but a second, identical unit, and takes the normal flow too.
 
 ### 3.4 The lock-time baseline and the union rule
 
