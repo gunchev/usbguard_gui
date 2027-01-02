@@ -282,6 +282,17 @@ class TestAllowOnlyBehindAConfirmedLock:
 
         assert fake_client.apply_policy_calls == []
 
+    def test_a_number_without_a_device_is_not_allowed(self, tray_app, fake_client, fake_screensaver) -> None:
+        """Without the device the unlock could not find what to revoke."""
+        fake_screensaver._active = True
+        tray_app._engine._hid_pending_devices = {7}
+
+        fake_screensaver.lock_confirmed.emit(True)
+
+        assert fake_client.apply_policy_calls == []
+        assert tray_app._engine._locked_allows == {}
+        assert tray_app._engine._hid_pending_devices == set()
+
     def test_a_late_answer_does_not_allow_on_an_unlocked_screen(self, tray_app, fake_client,
                                                                 fake_screensaver) -> None:
         """The answer belongs to a lock that has ended; the keyboard waits for the next one."""
