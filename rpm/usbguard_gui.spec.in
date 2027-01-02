@@ -8,8 +8,9 @@ URL:            https://github.com/gunchev/usbguard_gui
 Source0:        %{name}-%{version}.tar.gz
 Source1:        %{name}.desktop
 Source2:        %{name}.svg
-Source3:        70-usbguard_gui.rules
+Source3:        70-%{name}-open.rules
 Source4:        %{name}-autostart.desktop
+Source5:        70-%{name}-strict.rules
 
 BuildArch:      noarch
 BuildRequires:  python3-devel
@@ -22,6 +23,9 @@ Requires:       python3dist(pyqt6) >= 6.5
 Requires:       python3dist(dbus-fast) >= 4.0
 Requires:       usbguard
 Requires:       usbguard-dbus
+# One of the two polkit policies, the open one by default.
+Recommends:     %{name}-policy
+Suggests:       %{name}-policy-open
 
 %description
 USBGuard GUI is a KDE/Qt system tray application for USBGuard.  It monitors
@@ -41,6 +45,36 @@ Features:
   summary notification on unlock listing all devices that connected during absence
 - Auto-reconnects to the USBGuard daemon
 - Configuration stored in ~/.config/usbguard_gui/
+
+Without one of the policy subpackages every action needs an administrator's
+password.
+
+
+%package policy-open
+Summary:        Let every local user manage USB devices with USBGuard GUI
+Requires:       %{name} = %{version}-%{release}
+Requires:       polkit
+Provides:       %{name}-policy = %{version}-%{release}
+Conflicts:      %{name}-policy-strict
+
+%description policy-open
+A polkit rule that lets every user with a local active session allow and block
+USB devices and change the permanent USBGuard rules without a password.  Meant
+for a machine with a single user.
+
+
+%package policy-strict
+Summary:        Let only administrators manage USB devices with USBGuard GUI
+Requires:       %{name} = %{version}-%{release}
+Requires:       polkit
+Provides:       %{name}-policy = %{version}-%{release}
+Conflicts:      %{name}-policy-open
+
+%description policy-strict
+A polkit rule that lets members of the wheel group with a local active session
+allow and block USB devices and change the permanent USBGuard rules without a
+password.  Everybody else needs an administrator's password.  Meant for a
+machine with more than one user.
 
 
 %prep
@@ -66,8 +100,8 @@ desktop-file-install \
 install -Dm 644 %{SOURCE2} \
     %{buildroot}%{_datadir}/icons/hicolor/scalable/apps/%{name}.svg
 
-install -Dm 644 %{SOURCE3} \
-    %{buildroot}%{_datadir}/polkit-1/rules.d/70-usbguard_gui.rules
+install -Dm 644 -t %{buildroot}%{_datadir}/polkit-1/rules.d \
+    %{SOURCE3} %{SOURCE5}
 
 install -Dm 644 %{SOURCE4} \
     %{buildroot}%{_sysconfdir}/xdg/autostart/%{name}.desktop
@@ -111,8 +145,13 @@ fi
 %{_bindir}/usbguard_gui
 %{_datadir}/applications/%{name}.desktop
 %{_datadir}/icons/hicolor/scalable/apps/%{name}.svg
-%{_datadir}/polkit-1/rules.d/70-usbguard_gui.rules
 %{_sysconfdir}/xdg/autostart/%{name}.desktop
+
+%files policy-open
+%{_datadir}/polkit-1/rules.d/70-%{name}-open.rules
+
+%files policy-strict
+%{_datadir}/polkit-1/rules.d/70-%{name}-strict.rules
 
 
 %changelog
