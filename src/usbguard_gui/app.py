@@ -67,6 +67,21 @@ HID_LOCK_NOTIFY_DELAY_MS = 5000
 # wherever USBGuard's policy put it. Override with USBGUARD_GUI_PROMPT_COOLDOWN.
 PROMPT_COOLDOWN_SEC = int(os.environ.get("USBGUARD_GUI_PROMPT_COOLDOWN", "30"))
 
+# How long to wait for the system tray.  At login the app can start before the
+# panel that provides it: on Xfce that was the rule rather than the exception.
+TRAY_WAIT_SEC = 60
+
+
+def _wait_for_tray() -> bool:
+    """Whether there is a system tray, now or within TRAY_WAIT_SEC."""
+    deadline = time.monotonic() + TRAY_WAIT_SEC
+    while not QSystemTrayIcon.isSystemTrayAvailable():
+        if time.monotonic() >= deadline:
+            return False
+        # Nothing is shown yet, so there are no events to handle meanwhile.
+        time.sleep(0.5)
+    return True
+
 
 def _backoff(attempts: int) -> int:
     """Seconds to wait before the next try: doubling, up to RECONNECT_MAX_INTERVAL."""
@@ -709,7 +724,7 @@ def main() -> None:
         QMessageBox.warning(None, MESSAGE_BOX_TITLE, "Another instance is already running.")
         sys.exit(0)
 
-    if not QSystemTrayIcon.isSystemTrayAvailable():
+    if not _wait_for_tray():
         QMessageBox.critical(None, MESSAGE_BOX_TITLE, "System tray is not available.")
         sys.exit(1)
 
