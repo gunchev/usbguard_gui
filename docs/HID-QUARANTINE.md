@@ -310,6 +310,8 @@ The enumeration trusts the kernel; the kernel trusts only the bus topology.
       allow, so an owner whose only keyboard this is has to replug it to type the password.
     - A device waiting for the five-second lock, or for a decision the owner already made:
       it goes through the insert flow again.
+    - A device waiting for the unlock prompt: it is kept by identity only, so the restart
+      changes nothing for it.
 
 ## 7. Residual risks (accepted, documented — not hidden)
 

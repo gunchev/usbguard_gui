@@ -48,6 +48,14 @@ def _make_hid_device(number: int = 1) -> Device:
     return Device.from_dbus(number, rule_str)
 
 
+def _wait_for_lock(app: USBGuardTrayApp, *numbers: int) -> dict[int, str]:
+    """Queue one keyboard per number, each on its own port; return their identities."""
+    devices = {n: Device.from_dbus(n, _make_hid_device().raw_rule.replace("1-1", f"1-{n}")) for n in numbers}
+    app._engine._hid_pending_devices = set(devices)
+    app._engine._hid_pending_info = devices
+    return {n: dialog_identity(device) for n, device in devices.items()}
+
+
 # ---------------------------------------------------------------------------
 # HID lock-on-removal tests
 # ---------------------------------------------------------------------------
@@ -150,13 +158,13 @@ class TestHIDAllowOnScreenLock:
 
     def test_arms_only_one_pending_device(self, tray_app, fake_client) -> None:
         """At most one unverified keyboard may be live behind a lock (§6.9)."""
-        tray_app._engine._hid_pending_devices = {1, 2, 3}
+        identities = _wait_for_lock(tray_app, 1, 2, 3)
         tray_app._engine.on_screensaver_locked(True)
 
         assert len(fake_client.apply_policy_calls) == 1
         assert fake_client.apply_policy_calls[0][1] == DeviceTarget.ALLOW
-        armed = fake_client.apply_policy_calls[0][0]
-        assert tray_app._engine._screensaver_pending_devices == {1, 2, 3} - {armed}
+        del identities[fake_client.apply_policy_calls[0][0]]
+        assert tray_app._engine._screensaver_pending_devices == set(identities.values())
 
     def test_no_pending_no_action(self, tray_app, fake_client) -> None:
         tray_app._engine._hid_pending_devices = set()
@@ -170,13 +178,14 @@ class TestHIDAllowOnScreenLock:
         assert tray_app._engine._hid_pending_devices == {1}  # preserved for next lock
 
     def test_arms_one_of_several_pending_ids(self, tray_app, fake_client) -> None:
-        tray_app._engine._hid_pending_devices = {1, 2}
+        identities = _wait_for_lock(tray_app, 1, 2)
         tray_app._engine.on_screensaver_locked(True)
         assert len(fake_client.apply_policy_calls) == 1
         call = fake_client.apply_policy_calls[0]
         assert call[1] is DeviceTarget.ALLOW
         assert call[2] is Persistence.UNCHANGED
-        assert tray_app._engine._screensaver_pending_devices == {1, 2} - {call[0]}
+        del identities[call[0]]
+        assert tray_app._engine._screensaver_pending_devices == set(identities.values())
 
 
 # ---------------------------------------------------------------------------
@@ -252,12 +261,13 @@ class TestHIDAllowRequiresLockedScreen:
         fake_client.device_presence_changed.emit(
             10, int(PresenceEvent.INSERT), int(DeviceTarget.BLOCK), self._RULE_NON_HID, {}
         )
-        assert tray_app._engine._screensaver_pending_devices == {10}
+        camera = dialog_identity(Device.from_dbus(10, self._RULE_NON_HID))
+        assert tray_app._engine._screensaver_pending_devices == {camera}
 
         # 2. Screen unlocks -> unlock cycle registered, its fetch in flight.
         fake_screensaver._active = False
         tray_app._engine.on_screensaver_unlocked(False)
-        assert tray_app._engine._pending_unlock_cycles == {0: {10}}
+        assert tray_app._engine._pending_unlock_cycles == {0: {camera}}
 
         # 3. Attacker's keyboard B inserted while the result is in flight.
         fake_client.device_presence_changed.emit(
@@ -327,7 +337,7 @@ class TestOverlappingUnlockCycles:
         device_b = Device.from_dbus(20, self._RULE_B)
 
         # 1. Screen locked, device A inserted while away -> deferred.
-        tray_app._engine._screensaver_pending_devices = {10}
+        tray_app._engine._screensaver_pending_devices = {dialog_identity(device_a)}
 
         # 2. Screen unlocks -> cycle 0 registered, its fetch in flight.
         tray_app._engine.on_screensaver_unlocked(False)
@@ -335,7 +345,7 @@ class TestOverlappingUnlockCycles:
 
         # 3. Screen locks again; device B inserted while locked -> deferred.
         #    Cycle 0's fetch is still "in flight" (its result has not arrived).
-        tray_app._engine._screensaver_pending_devices = {20}
+        tray_app._engine._screensaver_pending_devices = {dialog_identity(device_b)}
 
         # 4. Screen unlocks again -> cycle 1 registered and fetched, before
         #    cycle 0 resolved.
@@ -360,7 +370,7 @@ class TestOverlappingUnlockCycles:
         cycle: it stays put so it can be retried."""
         device_a = Device.from_dbus(10, self._RULE_A)
 
-        tray_app._engine._screensaver_pending_devices = {10}
+        tray_app._engine._screensaver_pending_devices = {dialog_identity(device_a)}
         tray_app._engine.on_screensaver_unlocked(False)
         assert fake_client.fetch_devices_calls == [0]
 
@@ -368,7 +378,7 @@ class TestOverlappingUnlockCycles:
         # an empty snapshot arrives for cycle 0.
         fake_client.list_devices_correlated.emit(0, None)
         assert 10 not in tray_app._open_dialogs
-        assert tray_app._engine._pending_unlock_cycles == {0: {10}}, (
+        assert tray_app._engine._pending_unlock_cycles == {0: {dialog_identity(device_a)}}, (
             "a failed result must not consume the registered cycle"
         )
 
@@ -382,10 +392,9 @@ class TestOverlappingUnlockCycles:
 
     def test_stale_ids_dropped_when_device_gone(self, tray_app, fake_client, fake_screensaver) -> None:
         """If the deferred device is gone by the time the snapshot arrives
-        (unplugged during the failed window), the stale id is resolved and
+        (unplugged during the failed window), the stale entry is resolved and
         dropped without prompting."""
-
-        tray_app._engine._screensaver_pending_devices = {10}
+        tray_app._engine._screensaver_pending_devices = {dialog_identity(Device.from_dbus(10, self._RULE_A))}
         tray_app._engine.on_screensaver_unlocked(False)
 
         fake_client.list_devices_correlated.emit(0, None)
@@ -460,7 +469,7 @@ class TestHIDWhenLockInhibited:
         # No auto-allow happened.
         assert fake_client.apply_policy_calls == []
         # Screen-locked fallback: device is deferred rather than prompted immediately.
-        assert 1 in tray_app._engine._screensaver_pending_devices
+        assert dialog_identity(_make_hid_device()) in tray_app._engine._screensaver_pending_devices
 
 
 # ---------------------------------------------------------------------------
@@ -662,7 +671,7 @@ class TestArmingAndExemption:
         )
 
         assert fake_client.apply_policy_calls == []
-        assert 1 in tray_app._engine._screensaver_pending_devices
+        assert dialog_identity(_make_hid_device()) in tray_app._engine._screensaver_pending_devices
 
     def test_a_locked_insert_with_no_other_keyboard_arms(self, tray_app, fake_client,
                                                          fake_screensaver, mocker) -> None:
@@ -691,7 +700,7 @@ class TestArmingAndExemption:
         assert [c for c in fake_client.apply_policy_calls if c[1] is DeviceTarget.ALLOW] == [
             (1, DeviceTarget.ALLOW, Persistence.UNCHANGED)
         ]
-        assert 2 in tray_app._engine._screensaver_pending_devices
+        assert dialog_identity(_make_hid_device()) in tray_app._engine._screensaver_pending_devices
 
     def test_the_only_keyboard_is_exempt_and_re_allowed(self, tray_app, fake_client,
                                                         fake_screensaver, mocker) -> None:
@@ -787,7 +796,7 @@ class TestArmingAndExemption:
         fake_screensaver.active_changed.emit(True)
 
         assert fake_client.apply_policy_calls == []
-        assert 1 in tray_app._engine._screensaver_pending_devices
+        assert dialog_identity(_make_hid_device()) in tray_app._engine._screensaver_pending_devices
 
     def test_the_quarantine_map_is_capped(self, tray_app, mocker) -> None:
         mocker.patch("usbguard_gui.decision.MAX_QUARANTINED", 2)
@@ -931,7 +940,7 @@ class TestRuleMatchSuppression:
             1, int(PresenceEvent.INSERT), int(DeviceTarget.BLOCK), device.raw_rule, {}
         )
         assert not any(call[1] is DeviceTarget.ALLOW for call in fake_client.apply_policy_calls)
-        assert 1 in tray_app._engine._screensaver_pending_devices
+        assert dialog_identity(_make_hid_device()) in tray_app._engine._screensaver_pending_devices
 
     def test_a_permanent_allow_lifts_the_session_denial(self, tray_app) -> None:
         device = _make_hid_device(1)
@@ -1226,20 +1235,20 @@ class TestUnlockQueueCap:
         monkeypatch.setattr("usbguard_gui.decision.MAX_PENDING_UNLOCK_CYCLES", 3)
 
         for i in range(1, 7):
-            tray_app._engine._screensaver_pending_devices = {i}
+            tray_app._engine._screensaver_pending_devices = {f"device {i}"}
             tray_app._engine.on_screensaver_unlocked(False)
 
         assert len(tray_app._engine._pending_unlock_cycles) == 3
-        assert tray_app._engine._pending_unlock_cycles == {3: {4}, 4: {5}, 5: {6}}
+        assert tray_app._engine._pending_unlock_cycles == {3: {"device 4"}, 4: {"device 5"}, 5: {"device 6"}}
 
     def test_nothing_dropped_below_the_cap(self, tray_app, monkeypatch) -> None:
         monkeypatch.setattr("usbguard_gui.decision.MAX_PENDING_UNLOCK_CYCLES", 10)
 
         for i in range(1, 4):
-            tray_app._engine._screensaver_pending_devices = {i}
+            tray_app._engine._screensaver_pending_devices = {f"device {i}"}
             tray_app._engine.on_screensaver_unlocked(False)
 
-        assert tray_app._engine._pending_unlock_cycles == {0: {1}, 1: {2}, 2: {3}}
+        assert tray_app._engine._pending_unlock_cycles == {0: {"device 1"}, 1: {"device 2"}, 2: {"device 3"}}
 
 
 class TestUnlockQueueRaceReproductions:
@@ -1268,9 +1277,9 @@ class TestUnlockQueueRaceReproductions:
     def _queue_two_cycles(self, tray_app) -> None:
         """Cycle 1 defers device 10 and unlocks; then cycle 2 defers device 20
         and unlocks, before cycle 1's result has arrived."""
-        tray_app._engine._screensaver_pending_devices = {10}
+        tray_app._engine._screensaver_pending_devices = {dialog_identity(Device.from_dbus(10, self._RULE_A))}
         tray_app._engine.on_screensaver_unlocked(False)
-        tray_app._engine._screensaver_pending_devices = {20}
+        tray_app._engine._screensaver_pending_devices = {dialog_identity(Device.from_dbus(20, self._RULE_B))}
         tray_app._engine.on_screensaver_unlocked(False)
 
     def test_foreign_refresh_must_not_consume_a_queued_cycle(self, tray_app, fake_client) -> None:
@@ -1323,10 +1332,10 @@ class TestUnlockQueueRaceReproductions:
         the connection returns, so the prompt is not lost with the outage."""
         device_a = Device.from_dbus(10, self._RULE_A)
 
-        tray_app._engine._screensaver_pending_devices = {10}
+        tray_app._engine._screensaver_pending_devices = {dialog_identity(device_a)}
         tray_app._engine.on_screensaver_unlocked(False)
         fake_client.list_devices_correlated.emit(0, None)  # daemon was down
-        assert tray_app._engine._pending_unlock_cycles == {0: {10}}
+        assert tray_app._engine._pending_unlock_cycles == {0: {dialog_identity(device_a)}}
 
         fake_client.connection_changed.emit(True)
         assert fake_client.fetch_devices_calls == [0, 0], "the outstanding cycle must be re-fetched"
@@ -1344,6 +1353,8 @@ class TestUnlockQueueRaceReproductions:
 
 class TestUnlockSnapshotFreshness:
     """New presence and user decisions invalidate older unlock-fetch snapshots."""
+
+    IR = dialog_identity(Device.from_dbus(1, IR_RULE))
 
     def test_removed_incarnation_cannot_retarget_the_newer_live_dialog(self, tray_app, fake_client,
                                                                        fake_screensaver, mocker):
@@ -1370,21 +1381,22 @@ class TestUnlockSnapshotFreshness:
         assert fake_client.apply_policy_calls == [(2, DeviceTarget.BLOCK, Persistence.ONCE)]
 
     def test_removal_preserves_other_devices_in_each_outstanding_cycle(self, tray_app):
-        first = tray_app._engine._register_unlock_cycle({1, 3})
-        second = tray_app._engine._register_unlock_cycle({1, 4})
+        other_rule = IR_RULE.replace('hash "irhash1"', 'hash "other"')
+        other = dialog_identity(Device.from_dbus(3, other_rule))
+        first = tray_app._engine._register_unlock_cycle({self.IR, other})
+        second = tray_app._engine._register_unlock_cycle({self.IR, "a third device"})
 
         tray_app._on_device_presence_changed(1, PresenceEvent.REMOVE, DeviceTarget.BLOCK, IR_RULE, {})
 
-        assert tray_app._engine._pending_unlock_cycles == {first: {3}, second: {4}}
-        other_rule = IR_RULE.replace('hash "irhash1"', 'hash "other"')
+        assert tray_app._engine._pending_unlock_cycles == {first: {other}, second: {"a third device"}}
         tray_app._engine.on_correlated_devices(first, [Device.from_dbus(1, IR_RULE), Device.from_dbus(3, other_rule)])
         assert set(tray_app._open_dialogs) == {3}
-        assert tray_app._engine._pending_unlock_cycles == {second: {4}}
+        assert tray_app._engine._pending_unlock_cycles == {second: {"a third device"}}
 
     def test_genuinely_empty_snapshot_resolves_the_cycle(self, tray_app, fake_client):
         """An empty list is the daemon's real answer (nothing on the bus), not a
         failure: the cycle is resolved and not retried on reconnect."""
-        cycle_id = tray_app._engine._register_unlock_cycle({1})
+        cycle_id = tray_app._engine._register_unlock_cycle({self.IR})
 
         tray_app._engine.on_correlated_devices(cycle_id, [])
         tray_app._engine.retry_pending_unlock_cycles()
@@ -1393,7 +1405,7 @@ class TestUnlockSnapshotFreshness:
         assert fake_client.fetch_devices_calls == []
 
     def test_empty_late_reply_cannot_resurrect_a_cancelled_cycle(self, tray_app, fake_client):
-        cycle_id = tray_app._engine._register_unlock_cycle({1})
+        cycle_id = tray_app._engine._register_unlock_cycle({self.IR})
         tray_app._on_device_presence_changed(1, PresenceEvent.REMOVE, DeviceTarget.BLOCK, IR_RULE, {})
 
         tray_app._engine.on_correlated_devices(cycle_id, None)
@@ -1404,7 +1416,7 @@ class TestUnlockSnapshotFreshness:
 
     def test_an_allowed_policy_change_prevents_an_old_blocked_snapshot_from_prompting(self, tray_app,
                                                                                       fake_client):
-        cycle_id = tray_app._engine._register_unlock_cycle({1})
+        cycle_id = tray_app._engine._register_unlock_cycle({self.IR})
         allowed = IR_RULE.replace("block ", "allow ", 1)
         fake_client.device_policy_changed.emit(1, DeviceTarget.BLOCK, DeviceTarget.ALLOW, allowed, 7, {})
 
@@ -1416,7 +1428,7 @@ class TestUnlockSnapshotFreshness:
     @pytest.mark.parametrize("target", [DeviceTarget.ALLOW, DeviceTarget.BLOCK])
     def test_a_fresh_decision_prevents_an_older_snapshot_from_reopening_the_prompt(self, tray_app,
                                                                                    fake_client, target):
-        cycle_id = tray_app._engine._register_unlock_cycle({1})
+        cycle_id = tray_app._engine._register_unlock_cycle({self.IR})
 
         tray_app._apply_user_decision(Device.from_dbus(1, IR_RULE), target, Persistence.ONCE)
         tray_app._engine.on_correlated_devices(cycle_id, [Device.from_dbus(1, IR_RULE)])
@@ -2454,7 +2466,7 @@ class TestAntiLockoutBranch:
             1, int(PresenceEvent.INSERT), int(DeviceTarget.BLOCK), self._RULE, {})
 
         assert fake_client.apply_policy_calls == []
-        assert app._engine._screensaver_pending_devices == {1}
+        assert app._engine._screensaver_pending_devices == {dialog_identity(Device.from_dbus(1, self._RULE))}
         assert app._engine._hid_pending_devices == set()
         assert app._open_dialogs == {}
         app._quit()
@@ -3014,6 +3026,84 @@ class TestAHandbackQueuedAllowSaysWhatWasLost:
         assert tray_app._engine._pending_decisions == {}
 
 
+class TestWaitingDevicesSurviveADaemonRestart:
+    """A device inserted behind the lock is prompted for at unlock, also when
+    USBGuard restarted in between and numbered the devices anew."""
+
+    WAITING = Device.from_dbus(1, IR_RULE)
+    #: Another blocked device, which holds the old number after the restart.
+    OTHER = Device.from_dbus(1, KEYBOARD_RULE)
+
+    @pytest.fixture(autouse=True)
+    def waiting(self, tray_app, fake_client, fake_screensaver) -> None:
+        fake_screensaver._active = True
+        fake_client.device_presence_changed.emit(1, int(PresenceEvent.INSERT), int(DeviceTarget.BLOCK), IR_RULE, {})
+        assert tray_app._open_dialogs == {}
+
+    @staticmethod
+    def _daemon(fake_client, *, up: bool) -> None:
+        fake_client._connected = up
+        fake_client.connection_changed.emit(up)
+
+    @staticmethod
+    def _unlock(fake_screensaver) -> None:
+        fake_screensaver._active = False
+        fake_screensaver.active_changed.emit(False)
+
+    @staticmethod
+    def _answer(fake_client, *devices: Device) -> None:
+        fake_client.list_devices_correlated.emit(fake_client.fetch_devices_calls[-1], list(devices))
+
+    def test_a_restart_behind_the_lock(self, tray_app, fake_client, fake_screensaver) -> None:
+        self._daemon(fake_client, up=False)
+        self._daemon(fake_client, up=True)
+        self._unlock(fake_screensaver)
+
+        self._answer(fake_client, self.OTHER, Device.from_dbus(8, IR_RULE))
+
+        assert set(tray_app._open_dialogs) == {8}
+
+    def test_an_unlock_while_the_daemon_is_away(self, tray_app, fake_client, fake_screensaver) -> None:
+        self._daemon(fake_client, up=False)
+        self._unlock(fake_screensaver)
+        fake_client.list_devices_correlated.emit(fake_client.fetch_devices_calls[-1], None)
+        self._daemon(fake_client, up=True)
+
+        self._answer(fake_client, self.OTHER, Device.from_dbus(8, IR_RULE))
+
+        assert set(tray_app._open_dialogs) == {8}
+
+    def test_a_device_unplugged_during_the_restart_is_dropped(self, tray_app, fake_client, fake_screensaver) -> None:
+        self._daemon(fake_client, up=False)
+        self._daemon(fake_client, up=True)
+        self._unlock(fake_screensaver)
+
+        self._answer(fake_client, self.OTHER)
+
+        assert tray_app._open_dialogs == {}
+
+    def test_another_device_with_the_old_number_does_not_cancel_it(self, tray_app, fake_client,
+                                                                   fake_screensaver) -> None:
+        self._daemon(fake_client, up=False)
+        self._daemon(fake_client, up=True)
+        fake_client.device_presence_changed.emit(1, int(PresenceEvent.REMOVE), int(DeviceTarget.BLOCK),
+                                                 KEYBOARD_RULE, {})
+        self._unlock(fake_screensaver)
+
+        self._answer(fake_client, Device.from_dbus(8, IR_RULE))
+
+        assert set(tray_app._open_dialogs) == {8}
+
+    def test_unplugging_it_under_its_new_number_cancels_it(self, tray_app, fake_client, fake_screensaver) -> None:
+        self._daemon(fake_client, up=False)
+        self._daemon(fake_client, up=True)
+        fake_client.device_presence_changed.emit(8, int(PresenceEvent.REMOVE), int(DeviceTarget.BLOCK), IR_RULE, {})
+
+        self._unlock(fake_screensaver)
+
+        assert fake_client.fetch_devices_calls == [], "nothing is left to ask about"
+
+
 class TestLockerRestartInvalidatesLockState:
     """A replacement locker cannot authorize HID using the departed owner's state."""
 
@@ -3362,7 +3452,8 @@ class TestForgedInterfaceList:
 
         assert fake_client.apply_policy_calls == []
         assert tray_app._engine._hid_pending_devices == set()
-        assert tray_app._engine._screensaver_pending_devices == {12}
+        assert tray_app._engine._screensaver_pending_devices == {
+            dialog_identity(Device.from_dbus(12, self.UNMATCHED_QUOTE))}
 
     def test_a_non_hid_device_is_not_authorised_behind_the_lock(self, tray_app, fake_client,
                                                                 fake_screensaver) -> None:
@@ -3372,7 +3463,8 @@ class TestForgedInterfaceList:
             12, int(PresenceEvent.INSERT), int(DeviceTarget.BLOCK), self.NIC_POSING_AS_HID, {})
 
         assert fake_client.apply_policy_calls == []
-        assert tray_app._engine._screensaver_pending_devices == {12}
+        assert tray_app._engine._screensaver_pending_devices == {
+            dialog_identity(Device.from_dbus(12, self.NIC_POSING_AS_HID))}
         assert tray_app._engine._hid_pending_devices == set()
 
     def test_a_non_hid_device_does_not_start_the_lock_flow(self, tray_app, fake_client, fake_screensaver) -> None:
