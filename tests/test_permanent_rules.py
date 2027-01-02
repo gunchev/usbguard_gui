@@ -696,27 +696,17 @@ class _RecordingClient(QObject):
         self.applied.append((device_id, target, persistence, device_rule))
 
 
-class _LockAvailable(QObject):
-    """ScreensaverMonitor stand-in reporting that locking works."""
-
-    connection_changed = pyqtSignal(bool)
-
-    @property
-    def connected(self) -> bool:
-        return True
-
-
 class TestCallSitesPassRawRule:
     """The device list must forward Device.raw_rule, or the client silently
     falls back to the upserting code path and the bug returns."""
 
     def _window_and_device(self, qtbot):
-        from fakes import _FakeSettings
+        from fakes import _FakeScreensaver, _FakeSettings
 
         from usbguard_gui.device_list import DeviceListWindow
 
         client = _RecordingClient()
-        window = DeviceListWindow(client, screensaver=_LockAvailable(), app_settings=_FakeSettings())
+        window = DeviceListWindow(client, screensaver=_FakeScreensaver(), app_settings=_FakeSettings())
         qtbot.addWidget(window)
         return window, client, Device.from_dbus(9, BLOCKED_HUB)
 

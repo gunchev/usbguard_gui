@@ -261,6 +261,8 @@ In both cases the failure direction is the safe one: the device stays blocked.
 ### Device List Window
 
 - Shows all currently connected USB devices with their status.
+- **Allow Always** and **Allow Once** are disabled while the screen is locked, as in the
+  prompts, and a menu that is open when the screen locks closes. Block keeps working.
 - Columns: `#` (device id), `Status`, `Persistence`, `USB ID`, `Name`, `Serial`, `Port`,
   `Interfaces`, `Type`, `Connection`.
 - **Status** is the live target — what the device is doing right now.
