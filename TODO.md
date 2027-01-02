@@ -146,6 +146,25 @@ Open findings of `docs/REVIEW-2026-11-15.md`; the details and the suggested fixe
 - [ ] **Finding 17:** texts still offer Reject, which the UI no longer has (`pyproject.toml`,
       `AGENTS.md`, `rpm/usbguard_gui.spec.in`, `docs/DESIGN.md`, and a tray notice in `decision.py`).
 
+### Older problems found by the reviews of 2027-01-02
+
+- [ ] **A device that is plugged in while USBGuard is stopped is never prompted for.** It stays
+      blocked until it is plugged in again: after a reconnect the app looks only for devices that it
+      already knew (`_on_connection_changed()` in `app.py`).
+- [ ] **Calls to USBGuard have no time limit.** A daemon that hangs without leaving the bus holds
+      back every later permanent decision, without a notice. A limit has to leave time for the
+      password prompt.
+- [ ] **A crash between removing and adding a permanent rule loses it** (`_persist_device_rule()`).
+      Adding the new rule first would close the gap.
+- [ ] `disable_hid_treatment=no` or `off` in the settings file reads as yes and turns the keyboard
+      handling off. Only the tray menu writes the file, and it writes `true` or `false`.
+- [ ] The package writes the output of `usbguard generate-policy` straight into `rules.conf`. If that
+      fails halfway, the partial file stays. Fix it together with finding 16.
+- [ ] "Another instance is already running" is also shown when the lock file cannot be written.
+- [ ] `USBGUARD_GUI_LOG` and the place where the log goes are not documented.
+- [ ] The prompt times and the blocked identities are kept until the app ends, without a cap
+      (`_last_prompted_at` and `_denied_identities` in `decision.py`).
+
 
 ## 1.0
 
