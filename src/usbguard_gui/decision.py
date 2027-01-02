@@ -214,6 +214,8 @@ class DecisionEngine(QObject):
         # Kernel input inventory captured at the top of the lock, before any
         # behind-the-lock allow.  None means the lock-time enumeration failed.
         self._input_baseline: list[InputNode] | None = None
+        # Whether the baseline belongs to a lock that has not ended yet.
+        self._baseline_taken: bool = False
         # Whether screen locking is available (ScreenSaver service reachable).
         # While False the automatic HID flows do not run: no allow behind the
         # lock, no deferred lock.  Manual allows are never lock-gated.
@@ -859,6 +861,7 @@ class DecisionEngine(QObject):
         """
         if active:
             return
+        self._baseline_taken = False
         cycle_id = self._register_unlock_fetch()
         if cycle_id is not None:
             self._client.fetch_devices(cycle_id)
@@ -866,13 +869,16 @@ class DecisionEngine(QObject):
             self._defer_pending_hid(prompt_now=True)
 
     def on_screensaver_locked(self, active: bool) -> None:
-        """Screen locked: snapshot the input baseline, then auto-allow pending
-        HID devices so the newly-attached keyboard can be used to unlock."""
+        """Screen locked: snapshot the input baseline, then have the lock
+        confirmed for the keyboards that wait for it."""
         if not active:
             return
         # Before any behind-the-lock allow: the union of this baseline and the
-        # live inventory is what arming and the unlock exemption trust.
-        self._input_baseline = read_input_inventory()
+        # live inventory is what arming and the unlock exemption trust.  A locker
+        # that recovers reports the same lock again, when keyboards may be gone.
+        if not self._baseline_taken:
+            self._baseline_taken = True
+            self._input_baseline = read_input_inventory()
         if self._settings.disable_hid_treatment() or not lock_gate_open(self._lock_available):
             log.info("HID treatment no longer applies at lock -- leaving pending devices for the "
                      "unlock prompt")

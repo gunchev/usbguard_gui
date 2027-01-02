@@ -133,7 +133,8 @@ rule allows still says blocked. The policy change that follows closes the warnin
 ### 3.4 The lock-time baseline and the union rule
 
 Enumerate **before** the rogue can act: a snapshot of the input inventory is taken at the
-top of `on_screensaver_locked`, before any behind-the-lock allow is issued. Every decision
+top of `on_screensaver_locked`, before any behind-the-lock allow is issued. A locker that
+recovers reports the same lock again; the first snapshot stays until the unlock. Every decision
 trusts the **union of baseline and current inventory**:
 
 - **arming** requires no other live keyboard *now or in the baseline*;
