@@ -211,6 +211,9 @@ class DecisionEngine(QObject):
         # successful read.  It is security state: a permanent deny rule above
         # a device suppresses the automatic HID flow.
         self._ruleset: list[tuple[int, str]] | None = None
+        # Keyboards left to a rule that allows them, by number, until an answer
+        # about the rules confirms that the rule still exists.
+        self._left_to_a_rule: dict[int, Device] = {}
         # Kernel input inventory captured at the top of the lock, before any
         # behind-the-lock allow.  None means the lock-time enumeration failed.
         self._input_baseline: list[InputNode] | None = None
@@ -307,6 +310,7 @@ class DecisionEngine(QObject):
                                      if number in self._hid_pending_devices)
         self._hid_pending_devices.clear()
         self._hid_pending_info.clear()
+        self._left_to_a_rule.clear()
         for entry in self._quarantined.values():
             if entry.located:
                 entry.located = False
@@ -425,6 +429,11 @@ class DecisionEngine(QObject):
             log.warning("Rules read failed -- keeping the last-known ruleset")
             return
         self._ruleset = list(rules)
+        left, self._left_to_a_rule = self._left_to_a_rule, {}
+        for device in left.values():
+            if not self._is_permanently_allowed(device):
+                log.info("No rule allows device %d any more -- handling it now", device.number)
+                self.on_device_inserted(device, int(DeviceTarget.BLOCK))
 
     def on_list_devices_result(self, devices: list[Device] | None) -> None:
         # Opportunistic HID safety net: a fresh snapshot taken while the screen
@@ -454,6 +463,7 @@ class DecisionEngine(QObject):
         identity = dialog_identity(device)
         self._hid_pending_devices.discard(device.number)
         self._hid_pending_info.pop(device.number, None)
+        self._left_to_a_rule.pop(device.number, None)
         self._screensaver_pending_devices.discard(identity)
         for cycle_id, waiting in list(self._pending_unlock_cycles.items()):
             waiting.discard(identity)
@@ -1181,7 +1191,6 @@ class DecisionEngine(QObject):
         self._interrupted_hid.discard(dialog_identity(device))
 
         # No signal tells of a rule that was added or removed on the command line.
-        # The answer comes too late for this device and in time for the next one.
         self._client.list_rules()
 
         # Synchronize retained dialogs even when this insertion will not
@@ -1262,6 +1271,7 @@ class DecisionEngine(QObject):
                 if self._is_permanently_allowed(device):
                     log.debug("DevicePresenceChanged: id=%d skipped (the daemon's rules allow it)",
                               device.number)
+                    self._left_to_a_rule[device.number] = device
                     return
                 self._hid_pending_devices.add(device.number)
                 self._hid_pending_info[device.number] = device

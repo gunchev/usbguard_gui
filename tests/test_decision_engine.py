@@ -17,7 +17,7 @@ from usbguard_gui.decision import CONFIRM_PROMPT_TIMEOUT, MAX_PENDING_DECISIONS,
 from usbguard_gui.device import Device, DeviceTarget, Persistence, PresenceEvent
 from usbguard_gui.device_dialog import DeviceActionDialog
 from usbguard_gui.input_inventory import InputNode
-from usbguard_gui.ui_strings import HANDBACK_NOTICE_TITLE, HID_REVOKE_FAILED_NOTICE_TITLE
+from usbguard_gui.ui_strings import HANDBACK_NOTICE_TITLE, HID_ATTACHED_NOTICE_TITLE, HID_REVOKE_FAILED_NOTICE_TITLE
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -771,6 +771,52 @@ class TestHIDPermanentlyAllowed:
                                                self.ALLOW_RULE, rule_id, {})
 
         assert fake_client.list_rules_calls - before == asks
+
+    def _insert_what_an_old_rule_allows(self, fake_client) -> None:
+        fake_client.list_rules_result.emit([(1, self.ALLOW_RULE)])
+        fake_client.device_presence_changed.emit(1, int(PresenceEvent.INSERT), int(DeviceTarget.BLOCK),
+                                                 _make_hid_device().raw_rule, {})
+
+    def test_a_keyboard_that_an_old_rule_allowed_is_handled_after_all(self, tray_app, fake_client, mocker) -> None:
+        """The rule was removed on the command line.  The only keyboard must not
+        stay blocked without a word until it is plugged in once more."""
+        show = mocker.patch.object(tray_app._tray, "showMessage")
+        self._insert_what_an_old_rule_allows(fake_client)
+        assert tray_app._engine._hid_pending_devices == set()
+
+        fake_client.list_rules_result.emit([])
+
+        assert tray_app._engine._hid_pending_devices == {1}
+        assert [call.args[0] for call in show.call_args_list] == [HID_ATTACHED_NOTICE_TITLE]
+        fake_client.list_rules_result.emit([])
+        assert show.call_count == 1
+
+    def test_a_failed_answer_about_the_rules_is_not_the_answer(self, tray_app, fake_client) -> None:
+        self._insert_what_an_old_rule_allows(fake_client)
+
+        fake_client.list_rules_result.emit(None)
+        assert tray_app._engine._hid_pending_devices == set()
+
+        fake_client.list_rules_result.emit([])
+        assert tray_app._engine._hid_pending_devices == {1}
+
+    @pytest.mark.parametrize("event", ["still allowed", "allowed by the daemon", "unplugged", "daemon restarted"])
+    def test_a_keyboard_that_is_settled_is_not_handled_again(self, tray_app, fake_client, event) -> None:
+        self._insert_what_an_old_rule_allows(fake_client)
+        if event == "still allowed":
+            fake_client.list_rules_result.emit([(1, self.ALLOW_RULE)])
+        elif event == "allowed by the daemon":
+            fake_client.device_policy_changed.emit(1, int(DeviceTarget.BLOCK), int(DeviceTarget.ALLOW),
+                                                   self.ALLOW_RULE, 1, {})
+        elif event == "unplugged":
+            fake_client.device_presence_changed.emit(1, int(PresenceEvent.REMOVE), int(DeviceTarget.BLOCK),
+                                                     _make_hid_device().raw_rule, {})
+        else:
+            fake_client.connection_changed.emit(False)
+
+        fake_client.list_rules_result.emit([])
+
+        assert tray_app._engine._hid_pending_devices == set()
 
     def test_an_insertion_asks_for_the_rules(self, tray_app, fake_client) -> None:
         """No signal tells of a rule that was added or removed on the command line."""
