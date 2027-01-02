@@ -869,6 +869,16 @@ class TestConfirmingALock:
 
         assert events == [("confirmed", confirmed)]
 
+    def test_every_question_to_logind_is_a_new_message(self, monkeypatch) -> None:
+        """dbus-fast keeps the serial of a message, and D-Bus wants one per call."""
+        thread, _events, _calls = self._thread(service=1)
+        thread._system_bus = self._logind(False, True)
+
+        asyncio.run(thread._do_confirm_lock())
+
+        first, second = (call.args[0] for call in thread._system_bus.call.call_args_list)
+        assert first is not second
+
     def test_only_gnome_is_asked_for_the_hint(self) -> None:
         """The other lockers never set it, or set it in a grace period too."""
         from usbguard_gui.screensaver import _SCREENSAVER_SERVICES
@@ -1148,6 +1158,38 @@ class TestScreensaverServiceFallback:
 
         thread._on_name_owner_changed(sa.GNOME_SCREENSAVER_BUS_NAME, ":1.42", "")
         assert emitted == [False]
+
+
+class TestLogindThatDoesNotAnswer:
+    """The main loop also brings a failed locker back, so logind must not stop it."""
+
+    @pytest.mark.parametrize("answer", [lambda: asyncio.sleep(3600), AsyncMock(side_effect=EOFError())],
+                             ids=["hangs", "connection lost"])
+    def test_the_poll_ends(self, answer, monkeypatch) -> None:
+        from usbguard_gui.screensaver import _ScreensaverThread
+
+        monkeypatch.setattr("usbguard_gui.screensaver._PROBE_TIMEOUT", 0.05)
+        thread = _ScreensaverThread()
+        thread._logind = MagicMock(call_list_inhibitors=answer)
+        changes: list[bool] = []
+        thread.inhibit_changed.connect(changes.append)
+
+        asyncio.run(asyncio.wait_for(thread._check_inhibited(), timeout=5))
+
+        assert changes == []
+
+    def test_the_setup_ends(self, monkeypatch) -> None:
+        from usbguard_gui import screensaver
+
+        monkeypatch.setattr(screensaver, "_PROBE_TIMEOUT", 0.05)
+        bus = MagicMock(introspect=lambda *_args: asyncio.sleep(3600))
+        monkeypatch.setattr(screensaver, "MessageBus",
+                            lambda **_kwargs: MagicMock(connect=AsyncMock(return_value=bus)))
+        thread = screensaver._ScreensaverThread()
+
+        asyncio.run(asyncio.wait_for(thread._setup_logind(), timeout=5))
+
+        assert thread._logind is None
 
 
 class TestReplacingALockerThatIsGone:

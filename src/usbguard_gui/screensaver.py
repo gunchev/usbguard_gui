@@ -8,7 +8,7 @@ import time
 from dataclasses import dataclass
 from typing import Any
 
-from dbus_fast import BusType, DBusError, Message, MessageFlag, MessageType
+from dbus_fast import BusType, Message, MessageFlag, MessageType
 from dbus_fast.aio import MessageBus
 from PyQt6.QtCore import QObject, pyqtSignal
 
@@ -329,7 +329,8 @@ class _ScreensaverThread(AsyncWorkerThread):
         """Connect to logind for screen-lock inhibitor detection. Non-fatal."""
         try:
             self._system_bus = await MessageBus(bus_type=BusType.SYSTEM).connect()
-            intro = await self._system_bus.introspect(LOGIN1_BUS_NAME, LOGIN1_PATH)
+            intro = await asyncio.wait_for(self._system_bus.introspect(LOGIN1_BUS_NAME, LOGIN1_PATH),
+                                           timeout=_PROBE_TIMEOUT)
             logind_obj = self._system_bus.get_proxy_object(LOGIN1_BUS_NAME, LOGIN1_PATH, intro)
             self._logind = logind_obj.get_interface(LOGIN1_MANAGER_IFACE)
             log.info("Connected to logind for screen-lock inhibitor detection")
@@ -343,9 +344,11 @@ class _ScreensaverThread(AsyncWorkerThread):
         if not self._logind:
             return
         try:
-            inhibitors = await self._logind.call_list_inhibitors()
-        except DBusError as e:
-            log.debug("ListInhibitors failed: %s", e)
+            inhibitors = await asyncio.wait_for(self._logind.call_list_inhibitors(), timeout=_PROBE_TIMEOUT)
+        except Exception as e:
+            # The caller is the main loop, which also brings back a failed
+            # locker: whatever is wrong with logind must not end it.
+            log.debug("ListInhibitors failed: %s", "timed out" if isinstance(e, TimeoutError) else e)
             return
         new_state = self._has_idle_block_inhibitor(inhibitors)
         if new_state != self._inhibited:
@@ -564,11 +567,11 @@ class _ScreensaverThread(AsyncWorkerThread):
         """Whether logind hears from the desktop that the session is locked."""
         if self._system_bus is None:
             return False
-        question = Message(destination=LOGIN1_BUS_NAME, path=LOGIN1_SESSION_PATH,
-                           interface="org.freedesktop.DBus.Properties", member="Get",
-                           signature="ss", body=[LOGIN1_SESSION_IFACE, "LockedHint"])
         deadline = time.monotonic() + _LOCKED_HINT_TIMEOUT
         while self._running and time.monotonic() < deadline:
+            question = Message(destination=LOGIN1_BUS_NAME, path=LOGIN1_SESSION_PATH,
+                               interface="org.freedesktop.DBus.Properties", member="Get",
+                               signature="ss", body=[LOGIN1_SESSION_IFACE, "LockedHint"])
             try:
                 reply = await asyncio.wait_for(self._system_bus.call(question), timeout=_LOCKED_HINT_TIMEOUT)
             except Exception as e:
