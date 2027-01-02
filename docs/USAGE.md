@@ -220,7 +220,8 @@ This is a fixed registry of known lockers, not dynamic discovery: only the servi
 can satisfy the lock-first flow. GNOME's and Cinnamon's session proxies
 (`gsd-screensaver-proxy`, `csd-screensaver-proxy`) do own `org.freedesktop.ScreenSaver`
 but answer `NotSupported`, so the `GetActive` probe skips them and the desktop's native
-locker is used instead.
+locker is used instead. If the locker in use stops and does not return within 5 seconds, the
+app switches to another one from the table that is already running.
 
 Two situations break the lock assumption and the app refuses the one click that needs the
 lock rather than pretending:

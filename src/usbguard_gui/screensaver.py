@@ -8,7 +8,7 @@ import time
 from dataclasses import dataclass
 from typing import Any
 
-from dbus_fast import BusType, DBusError, Message, MessageType
+from dbus_fast import BusType, DBusError, Message, MessageFlag, MessageType
 from dbus_fast.aio import MessageBus
 from PyQt6.QtCore import QObject, pyqtSignal
 
@@ -153,6 +153,7 @@ class _ScreensaverThread(AsyncWorkerThread):
         # When to ask the locker for its state again after it failed a call;
         # None while it answers.
         self._probe_at: float | None = None
+        self._service_gone = False  # left the bus, and has not returned
         self._active_since = 0.0
         self._lock_sent_at: float | None = None
         # Whether this activation is known to need a password, because the app
@@ -187,7 +188,6 @@ class _ScreensaverThread(AsyncWorkerThread):
         first_failure = True
         while self._running and not connected:
             bus: MessageBus | None = None
-            proxy: Any = None
             try:
                 bus = await MessageBus(bus_type=BusType.SESSION).connect()
                 # Watch the session bus for ownership of the ScreenSaver name
@@ -200,9 +200,8 @@ class _ScreensaverThread(AsyncWorkerThread):
                 )
                 self._bus_iface = dbus_obj.get_interface(DBUS_IFACE)
                 self._bus_iface.on_name_owner_changed(self._on_name_owner_changed)
-                proxy = await self._find_service(bus)
+                self._use_service(*await self._find_service(bus, MessageFlag.NONE))
                 self._bus = bus
-                self._proxy = proxy
                 connected = True
             except Exception as e:
                 if bus is not None:
@@ -243,7 +242,7 @@ class _ScreensaverThread(AsyncWorkerThread):
             if self._probe_at is not None and time.monotonic() >= self._probe_at:
                 self._probe_at = time.monotonic() + _CONNECT_RETRY_INTERVAL
                 # Not awaited: a locker that hangs must not delay stop().
-                self._schedule(self._sync_active())
+                self._schedule(self._replace_service() if self._service_gone else self._sync_active())
             await asyncio.sleep(0.1)
 
         if self._bus:
@@ -251,8 +250,8 @@ class _ScreensaverThread(AsyncWorkerThread):
         if self._system_bus:
             self._system_bus.disconnect()
 
-    async def _find_service(self, bus: MessageBus) -> Any:
-        """Return a proxy for the first reachable screen-lock service.
+    async def _find_service(self, bus: MessageBus, flags: MessageFlag) -> tuple[_ScreensaverService, Any]:
+        """Return the first reachable screen-lock service and its proxy.
 
         Each candidate in _SCREENSAVER_SERVICES is probed with a real
         GetActive call: creating the proxy succeeds even while the service
@@ -262,30 +261,52 @@ class _ScreensaverThread(AsyncWorkerThread):
         """
         errors = []
         for service in _SCREENSAVER_SERVICES:
-            proxy: Any = None
-            subscribed = False
             try:
                 proxy_obj = bus.get_proxy_object(
                     service.bus_name, service.path, service.introspection  # pyright: ignore
                 )
-                proxy = proxy_obj.get_interface(service.interface)  # ProxyInterface — dbus-fast dynamic API
-                proxy.on_active_changed(self._on_active_changed)
-                subscribed = True
+                proxy: Any = proxy_obj.get_interface(service.interface)  # ProxyInterface — dbus-fast dynamic API
                 # A service that owns the name but never answers must not
                 # stall the connect loop forever.
-                await asyncio.wait_for(proxy.call_get_active(), timeout=_PROBE_TIMEOUT)
+                await asyncio.wait_for(proxy.call_get_active(flags=flags), timeout=_PROBE_TIMEOUT)
             except Exception as e:
-                # Drop the subscription so a service we are not using cannot
-                # feed ActiveChanged into the cached lock state.
-                if subscribed:
-                    proxy.off_active_changed(self._on_active_changed)
                 reason = "timed out" if isinstance(e, TimeoutError) else str(e)
                 errors.append(f"{service.bus_name}: {reason}")
                 continue
-            self._service = service
-            self._service_name = service.bus_name
-            return proxy
+            return service, proxy
         raise RuntimeError("; ".join(errors))
+
+    def _use_service(self, service: _ScreensaverService, proxy: Any) -> None:
+        """Make this the one locker that feeds the cached lock state."""
+        if self._proxy is not None:
+            self._proxy.off_active_changed(self._on_active_changed)
+        proxy.on_active_changed(self._on_active_changed)
+        self._proxy = proxy
+        self._service = service
+        self._service_name = service.bus_name
+        self._service_gone = False
+
+    async def _replace_service(self) -> None:
+        """Look for another locker while the one in use is not on the bus.
+
+        Only one that is already running is taken.  D-Bus could start any other
+        next to a locker that is merely slow to restart.
+        """
+        if self._bus is None:
+            return
+        generation = self._owner_generation
+        try:
+            service, proxy = await self._find_service(self._bus, MessageFlag.NO_AUTOSTART)
+        except Exception as e:
+            log.debug("No other screen locker: %s", e)
+            return
+        if generation != self._owner_generation:
+            return  # the locker in use is back, or another search was faster
+        log.info("The screen locker %s is gone, using %s", self._service_name, service.bus_name)
+        self._owner_generation += 1
+        self._probe_at = None
+        self._use_service(service, proxy)
+        await self._sync_active()
 
     async def _setup_logind(self) -> None:
         """Connect to logind for screen-lock inhibitor detection. Non-fatal."""
@@ -368,7 +389,9 @@ class _ScreensaverThread(AsyncWorkerThread):
         if name != self._service_name:
             return
         self._owner_generation += 1
-        self._probe_at = None
+        self._service_gone = not new_owner
+        # A restart takes a moment, so wait before looking for another locker.
+        self._probe_at = None if new_owner else time.monotonic() + _CONNECT_RETRY_INTERVAL
         self._active = False
         # Availability is unknown until this owner's GetActive succeeds. In
         # particular, a pre-restart True must never authorize a new keyboard.
