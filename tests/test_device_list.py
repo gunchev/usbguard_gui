@@ -377,6 +377,62 @@ class TestDeviceListActionMenu:
         assert pairs[label] == (target, persistence)
 
 
+class TestMenuBehindTheLock:
+    """A keyboard allowed behind the lock must not be able to allow a device here.
+
+    The same rule as for the dialogs: no Allow while the screen is locked, and
+    Block stays, because blocking a device is always safe.
+    """
+
+    @pytest.fixture()
+    def open_menu(self, window, client, monkeypatch):
+        """Open the menu of the only row; return {label: enabled} and the close calls."""
+        window._request_refresh()
+        client.list_devices_result.emit([_make_device(1)])
+        client.list_rules_result.emit([])
+        window._view.selectRow(0)
+
+        def _open(while_open=lambda: None) -> tuple[dict[str, bool], list[bool]]:
+            enabled: dict[str, bool] = {}
+            closed: list[bool] = []
+
+            class _Menu(device_list.QMenu):
+                def exec(self, *_args) -> None:
+                    enabled.update({a.text(): a.isEnabled() for a in self.actions() if not a.isSeparator()})
+                    while_open()
+
+                def close(self) -> bool:
+                    closed.append(True)
+                    return super().close()
+
+            monkeypatch.setattr(device_list, "QMenu", _Menu)
+            window._show_context_menu(QPoint(0, 0))
+            return enabled, closed
+
+        return _open
+
+    @staticmethod
+    def _screen(screensaver, *, locked: bool) -> None:
+        screensaver._active = locked
+        screensaver.active_changed.emit(locked)
+
+    def test_allow_is_disabled_while_locked_and_back_after_the_unlock(self, open_menu, screensaver) -> None:
+        self._screen(screensaver, locked=True)
+        assert open_menu()[0] == {"Allow Always": False, "Allow Once": False, "Block Once": True, "Block Always": True}
+
+        self._screen(screensaver, locked=False)
+        assert all(open_menu()[0].values())
+
+    def test_an_open_menu_closes_when_the_screen_locks(self, open_menu, screensaver) -> None:
+        enabled, closed = open_menu(lambda: self._screen(screensaver, locked=True))
+
+        assert all(enabled.values()), "the menu was opened with a live Allow"
+        assert closed == [True]
+
+    def test_an_unlock_leaves_an_open_menu_alone(self, open_menu, screensaver) -> None:
+        assert open_menu(lambda: self._screen(screensaver, locked=False))[1] == []
+
+
 class TestPersistenceColumn:
     """The list must say whether a device's state is durable, and *which kind* of
     durable.

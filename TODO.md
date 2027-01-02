@@ -99,10 +99,10 @@
       `_locked_allows` record when `_hid_pending_info` lacks the id (unreachable today, but
       exercised by state injection); record or refuse instead. The write-only `_live_devices`
       map was removed 2026-12-08.
-- [ ] **L12: gate the device list while the screen is locked.** `DeviceListWindow` has no
-      `active_changed` handling, so its Allow actions stay live behind a lock. The window is
-      normally covered by the locker, but it is the same Allow surface M5 closed for dialogs;
-      disable its Allow actions while `screensaver.active`.
+- [x] **L12: gate the device list while the screen is locked.** Its Allow actions stayed live behind a
+      lock. The window is normally covered by the locker, but it is the same Allow surface M5 closed
+      for dialogs. **Fixed 2027-01-02:** the menu disables Allow while the screen is locked, and a
+      menu that is open when it locks closes.
 - [x] **Devices deferred to the unlock prompt were lost when USBGuard restarted behind the lock.** They
       were kept by device number only, and the numbers restart with the daemon. The device stayed
       blocked, but the unlock did not prompt for it, or prompted for another blocked device that now

@@ -259,6 +259,13 @@ class DeviceListWindow(QMainWindow):
         # lambda per call, leaking one connection per refresh.
         self._client.list_devices_result.connect(self._on_list_devices_result)
         self._client.list_rules_result.connect(self._on_list_rules_result)
+        if self._screensaver is not None:
+            self._screensaver.active_changed.connect(self._on_screen_active_changed)
+
+    def _on_screen_active_changed(self, active: bool) -> None:
+        """Take away a menu whose Allow was live when the screen locked."""
+        if active and self._menu is not None:
+            self._menu.close()
 
     def _on_connection_changed(self, connected: bool) -> None:
         """Distrust the rows across a daemon gap: its device numbers restart with it."""
@@ -348,11 +355,16 @@ class DeviceListWindow(QMainWindow):
         if not device:
             return
 
+        # A keyboard allowed behind the lock could click with nobody present, so
+        # Allow waits for the unlock.  Block stays: denying is always safe.
+        locked = self._screensaver is not None and self._screensaver.active
         menu = QMenu(self)
         for index, (label, target, persistence) in enumerate(self._menu_actions(device)):
             if index == 2:
                 menu.addSeparator()
-            menu.addAction(label, lambda _checked=False, t=target, p=persistence: self._apply(device, t, p))
+            action = menu.addAction(label, lambda _checked=False, t=target, p=persistence: self._apply(device, t, p))
+            assert action is not None
+            action.setEnabled(not (locked and target is DeviceTarget.ALLOW))
         vp = self._view.viewport()
         assert vp is not None
         self._menu = menu
