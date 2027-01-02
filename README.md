@@ -75,9 +75,10 @@ Then install one of the two polkit rules and enable the USBGuard services as des
 |---|---|
 | [docs/USAGE.md](docs/USAGE.md) | Every action and its durability, HID devices, screen locking, the device list, and how to recover if you lock yourself out |
 | [docs/HID-QUARANTINE.md](docs/HID-QUARANTINE.md) | HID unlock quarantine design, threat model and residual risks |
-| [docs/INSTALL.md](docs/INSTALL.md) | Requirements, the two polkit policies and their trade-off, Fedora and generic installation, auto-update |
+| [docs/INSTALL.md](docs/INSTALL.md) | Requirements, the two polkit policies and their trade-off, **what to turn off on GNOME**, Fedora and generic installation, auto-update |
 | [docs/DESIGN.md](docs/DESIGN.md) | Architecture: QThread + asyncio D-Bus integration |
 | [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) | Build, test and release commands |
+| [docs/VM-TESTS.md](docs/VM-TESTS.md) | Testing on real GNOME, Xfce and LXQt desktops in virtual machines |
 | [docs/CREDITS.md](docs/CREDITS.md) | Credits |
 
 ## Configuration

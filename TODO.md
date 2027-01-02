@@ -136,7 +136,8 @@ Open findings of `docs/REVIEW-2026-11-15.md`; the details and the suggested fixe
 
 - [ ] **A device that is plugged in while USBGuard is stopped is never prompted for.** It stays
       blocked until it is plugged in again: after a reconnect the app looks only for devices that it
-      already knew (`_on_connection_changed()` in `app.py`).
+      already knew (`_on_connection_changed()` in `app.py`). The same holds at login while the app waits
+      for the system tray, up to 60 seconds: it connects to USBGuard only after that.
 - [ ] **Calls to USBGuard have no time limit.** A daemon that hangs without leaving the bus holds
       back every later permanent decision, without a notice. A limit has to leave time for the
       password prompt.
@@ -148,5 +149,10 @@ Open findings of `docs/REVIEW-2026-11-15.md`; the details and the suggested fixe
       fails halfway, the partial file stays. Fix it together with finding 16.
 - [ ] "Another instance is already running" is also shown when the lock file cannot be written.
 - [ ] `USBGUARD_GUI_LOG` and the place where the log goes are not documented.
+- [ ] A rule such as `allow id one-of { *:* }` matches every device too, but shows no warning
+      (`catch_all_rule()` in `device.py`).
+- [ ] A change in the tray menu that cannot be written to the settings file is not reported.
+- [ ] The app connects to logind only once. If that fails at the start, GNOME's lock is never confirmed until
+      the app restarts, and keyboards plugged in behind it wait for the unlock.
 - [ ] The prompt times and the blocked identities are kept until the app ends, without a cap
       (`_last_prompted_at` and `_denied_identities` in `decision.py`).

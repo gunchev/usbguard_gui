@@ -242,7 +242,7 @@ widgets and the action gate has a single authority.
 - One concern per commit; keep the branch shippable at every commit.
 - Behavior-preserving steps first; behavior changes last and clearly separated.
 
-Reference: `docs/REVIEW-2026-09-28.md` findings #1, #9, #10; `TODO.md` 1.0 items
+Reference: `docs/REVIEW-2026-09-28.md` findings #1, #9, #10; the items in `## 1.0` above
 "Lock-gate refinement" and "Stop the device list blanking".
 
 ---
@@ -587,7 +587,7 @@ Order chosen so each move is independently reviewable against the contract:
 ## 0.7.3
 
 - [x] Any local users and a wheel-only users packages plus core (polkit) — the core/users split shipped.
-      **Not** "packaging done": the open/strict subpackage split is still pending as the open 1.0 item in `TODO.md`.
+      **Not** "packaging done": the open/strict subpackage split came later, see `## 1.0` above.
 - [x] Fix the screen locking inhibition.
 - [x] Option to stop the special HID device handling.
 - [x] Circuit Breaker Pattern for USBGuard Client.
