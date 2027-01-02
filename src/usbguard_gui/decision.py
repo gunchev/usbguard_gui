@@ -217,6 +217,8 @@ class DecisionEngine(QObject):
         # lock, no deferred lock.  Manual allows are never lock-gated.
         self._lock_available: bool = screensaver.connected
         self._lock_state_confirmed: bool = False
+        # Whether the delay before the lock is over for the waiting keyboards.
+        self._hid_lock_due: bool = False
 
     @property
     def has_pending_hid(self) -> bool:
@@ -658,10 +660,11 @@ class DecisionEngine(QObject):
         if not self._hid_pending_devices:
             log.debug("HID lock timer fired with no pending devices — skipping lock")
             return
+        self._hid_lock_due = True
         if not lock_gate_open(self._lock_available):
             # Locking became unavailable while the delay was running — do
-            # not claim to lock.  The pending devices stay blocked (safe);
-            # they are cleared on removal or the next lock.
+            # not claim to lock.  The pending devices stay blocked (safe)
+            # until removal, the next lock, or a locker that answers again.
             log.warning("HID lock timer fired but screen locking is unavailable — devices stay blocked")
             return
         self._screensaver.lock()
@@ -670,8 +673,8 @@ class DecisionEngine(QObject):
         """Move queued HID allows out of the automatic flow.
 
         Used when the flow stops applying between insertion and lock (treatment
-        disabled, locking unavailable).  A locked screen defers to the unlock
-        summary; an unlocked one can prompt at once.
+        disabled, locking unavailable or failed).  A locked screen defers to the
+        unlock summary; an unlocked one can prompt at once.
         """
         pending = list(self._hid_pending_devices)
         devices = {number: self._hid_pending_info.get(number) for number in pending}
@@ -861,12 +864,19 @@ class DecisionEngine(QObject):
 
     def on_screensaver_unlocked(self, active: bool) -> None:
         """Screen unlocked: revoke HID auto-allows first, then collect the
-        devices deferred while the screen was locked."""
+        devices deferred while the screen was locked.
+
+        Also reached when a locker that failed to lock reports its state: a
+        keyboard still waiting for that lock is prompted for, because asking the
+        same locker again could fail forever.
+        """
         if active:
             return
         cycle_id = self._register_unlock_fetch()
         if cycle_id is not None:
             self._client.fetch_devices(cycle_id)
+        if self._hid_lock_due:
+            self._defer_pending_hid(prompt_now=True)
 
     def on_screensaver_locked(self, active: bool) -> None:
         """Screen locked: snapshot the input baseline, then auto-allow pending
@@ -1253,6 +1263,7 @@ class DecisionEngine(QObject):
                 # _hid_pending_devices already covers every waiting device, so the
                 # earliest scheduled lock serves them all.  The QTimer lives
                 # app-side; its schedule_lock slot owns the isActive guard.
+                self._hid_lock_due = False
                 self.schedule_lock.emit()
                 return
         elif has_hid and hid_treatment_enabled and not rule_suppressed:

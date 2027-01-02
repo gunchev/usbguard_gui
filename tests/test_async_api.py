@@ -6,10 +6,12 @@ and that client methods return None (fire-and-forget) while results come via sig
 
 from __future__ import annotations
 
+import asyncio
 import logging
-from unittest.mock import ANY, MagicMock, patch
+from unittest.mock import ANY, AsyncMock, MagicMock, patch
 
 import pytest
+from dbus_fast import DBusError
 
 from usbguard_gui.device import DeviceTarget
 
@@ -475,6 +477,90 @@ class TestScreensaverStateFreshness:
             assert not thread.active
 
         asyncio.run(scenario())
+
+
+class TestScreensaverRecoversAfterAFailedCall:
+    """One failed call must not switch the automatic HID flow off for the session.
+
+    The main loop asks the locker again (end to end in
+    test_screensaver_integration.py); these tests pin what is reported around it.
+    """
+
+    @staticmethod
+    def _thread(**calls):
+        from usbguard_gui.screensaver import _ScreensaverThread
+
+        thread = _ScreensaverThread()
+        thread._proxy = MagicMock(**calls)
+        events: list[tuple[str, bool]] = []
+        thread.connected.connect(lambda value: events.append(("connected", value)))
+        thread.active_changed.connect(lambda value: events.append(("active", value)))
+        return thread, events
+
+    @pytest.mark.parametrize("error", [DBusError("org.example.Error", "busy"), TimeoutError(), OSError("gone")])
+    def test_any_failed_lock_reports_unavailable(self, error) -> None:
+        thread, events = self._thread(call_lock=AsyncMock(side_effect=error))
+
+        asyncio.run(thread._do_lock())
+
+        assert events == [("connected", False)]
+
+    def test_any_failed_query_reports_unavailable(self) -> None:
+        thread, events = self._thread(call_get_active=AsyncMock(side_effect=OSError("gone")))
+
+        asyncio.run(thread._sync_active())
+
+        assert events == [("connected", False)]
+
+    def test_a_late_lock_is_reported_behind_a_working_locker(self) -> None:
+        """A lock slower than the call timeout still lets the new keyboard type
+        the password: the locker counts as available again before the lock shows."""
+        thread, events = self._thread(call_lock=AsyncMock(side_effect=TimeoutError()))
+        asyncio.run(thread._do_lock())
+
+        thread._on_active_changed(True)
+
+        assert events == [("connected", False), ("connected", True), ("active", True)]
+
+    def test_a_lock_that_worked_is_not_a_failure(self) -> None:
+        """The screen locked and only the answer to Lock() is missing."""
+        thread, events = self._thread()
+
+        async def lock_without_an_answer():
+            thread._on_active_changed(True)
+            raise TimeoutError
+
+        thread._proxy.call_lock = lock_without_an_answer
+        asyncio.run(thread._do_lock())
+
+        assert events == [("active", True)]
+
+    def test_a_new_owner_is_not_trusted_for_an_old_failure(self) -> None:
+        """After a restart only the new owner's GetActive restores availability."""
+        from usbguard_gui.screensaver import SCREENSAVER_BUS_NAME
+
+        thread, events = self._thread(call_lock=AsyncMock(side_effect=TimeoutError()))
+        asyncio.run(thread._do_lock())
+        thread._on_name_owner_changed(SCREENSAVER_BUS_NAME, ":old", ":new")
+
+        thread._on_active_changed(True)
+
+        assert ("connected", True) not in events
+
+    def test_a_departed_owners_failure_says_nothing_about_the_new_one(self) -> None:
+        from usbguard_gui.screensaver import SCREENSAVER_BUS_NAME
+
+        thread, events = self._thread(call_get_active=AsyncMock(return_value=False))
+
+        async def lock_while_the_owner_changes():
+            thread._on_name_owner_changed(SCREENSAVER_BUS_NAME, ":old", ":new")
+            await thread._sync_active()
+            raise DBusError("org.freedesktop.DBus.Error.NoReply", "the old owner left")
+
+        thread._proxy.call_lock = lock_while_the_owner_changes
+        asyncio.run(thread._do_lock())
+
+        assert events[-1] == ("connected", True)
 
 
 class TestScreensaverThreadRetry:

@@ -1116,6 +1116,60 @@ class TestLockAvailability:
         qtbot.waitUntil(lambda: fake_screensaver.lock_calls == 1, timeout=8000)
 
 
+class TestWaitingKeyboardAfterAFailedLock:
+    """A keyboard that waits for a lock must not be forgotten when the lock fails.
+
+    Some lockers report their state but never lock: GNOME with the
+    `disable-lock-screen` setting leaves every `Lock()` unanswered.
+    """
+
+    def _insert(self, fake_client) -> None:
+        fake_client.device_presence_changed.emit(1, int(PresenceEvent.INSERT), int(DeviceTarget.BLOCK),
+                                                 KEYBOARD_RULE, {})
+
+    def _insert_and_lock(self, tray_app, fake_client) -> None:
+        self._insert(fake_client)
+        tray_app._hid_lock_timer.stop()
+        tray_app._engine.lock_for_pending_hid()
+
+    def test_a_screen_that_did_not_lock_prompts(self, tray_app, fake_client, fake_screensaver) -> None:
+        self._insert_and_lock(tray_app, fake_client)
+        fake_screensaver.connection_changed.emit(False)
+        assert tray_app._open_dialogs == {}
+
+        fake_screensaver.connection_changed.emit(True)
+        fake_screensaver.active_changed.emit(False)
+
+        assert set(tray_app._open_dialogs) == {1}
+        assert tray_app._engine._hid_pending_devices == set()
+        assert fake_client.apply_policy_calls == []
+
+    def test_a_screen_that_locked_late_allows_it_behind_the_lock(self, tray_app, fake_client,
+                                                                 fake_screensaver) -> None:
+        self._insert_and_lock(tray_app, fake_client)
+        fake_screensaver.connection_changed.emit(False)
+
+        fake_screensaver.connection_changed.emit(True)
+        fake_screensaver._active = True
+        fake_screensaver.active_changed.emit(True)
+
+        assert fake_client.apply_policy_calls == [(1, DeviceTarget.ALLOW, Persistence.UNCHANGED)]
+        assert tray_app._open_dialogs == {}
+
+    def test_a_locker_restart_before_the_lock_leaves_the_flow_alone(self, tray_app, fake_client,
+                                                                    fake_screensaver) -> None:
+        self._insert_and_lock(tray_app, fake_client)
+        fake_screensaver.active_changed.emit(False)
+        tray_app._open_dialogs[1].close()
+        self._insert(fake_client)
+
+        fake_screensaver.active_changed.emit(False)
+
+        assert tray_app._engine._hid_pending_devices == {1}
+        assert tray_app._hid_lock_timer.isActive()
+        tray_app._hid_lock_timer.stop()  # don't leak a 5 s timer into later tests
+
+
 class TestHIDLockTimerNotExtendedByLaterInserts:
     """The deferred lock is one shared single-shot timer.  A second HID insert
     must not restart it, or every additional keyboard would push the first

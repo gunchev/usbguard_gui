@@ -79,6 +79,8 @@ class _StubBase(ServiceInterface):
 class _NoArgLockStub(_StubBase):
     @method()
     def Lock(self):
+        if self._owner.lock_fails:
+            raise DBusError("org.example.Error.Busy", "cannot lock now")
         self._owner.lock_args = ()
         self._owner.lock_called.set()
 
@@ -118,6 +120,7 @@ class _StubLocker(threading.Thread):
         self.ready = threading.Event()
         self.lock_called = threading.Event()
         self.lock_args: tuple[str, ...] = ()
+        self.lock_fails = False
         self.active = False
         self._loop: asyncio.AbstractEventLoop | None = None
         self._stop_event: asyncio.Event | None = None
@@ -253,6 +256,31 @@ def test_initial_get_active_seeds_the_cache(qtbot, private_session_bus):
         try:
             monitor.connect()
             qtbot.waitUntil(lambda: monitor.connected and monitor.active, timeout=5000)
+        finally:
+            monitor.stop()
+
+
+def test_one_failed_lock_does_not_end_locking(qtbot, private_session_bus, monkeypatch):
+    """The locker stays on the bus, so no owner change ever reports it back."""
+    monkeypatch.setattr("usbguard_gui.screensaver._CONNECT_RETRY_INTERVAL", 0.2)
+    with _running_lockers([_GNOME]) as stubs:
+        monitor = ScreensaverMonitor()
+        events: list[bool] = []
+        monitor.connection_changed.connect(events.append)
+        try:
+            monitor.connect()
+            qtbot.waitUntil(lambda: monitor.connected, timeout=5000)
+            reported: list[bool] = []
+            monitor.active_changed.connect(reported.append)
+            stubs[0].lock_fails = True
+            monitor.lock()
+            qtbot.waitUntil(lambda: False in events, timeout=5000)
+
+            stubs[0].lock_fails = False
+            qtbot.waitUntil(lambda: monitor.connected, timeout=5000)
+            qtbot.waitUntil(lambda: reported == [False], timeout=5000)
+            monitor.lock()
+            assert stubs[0].lock_called.wait(timeout=5)
         finally:
             monitor.stop()
 

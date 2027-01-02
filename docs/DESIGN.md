@@ -87,7 +87,9 @@ them and reaches the native locker.  The first service that answers keeps its
 `ActiveChanged` subscription — failed candidates are unsubscribed — and its bus
 name is the one watched through `NameOwnerChanged`.  `Lock()` is bounded by
 `_CALL_TIMEOUT` (5 s) because dbus-fast has no per-call timeout: a service that
-stops answering must not wedge the worker.  Cinnamon is the one known locker
+stops answering must not wedge the worker.  After a failed call the worker asks
+for `GetActive` again every `_CONNECT_RETRY_INTERVAL` (5 s) until the locker
+answers.  Cinnamon is the one known locker
 whose `Lock()` takes an argument (the away message), recorded on its registry
 entry so the call site never has to know desktop names.
 

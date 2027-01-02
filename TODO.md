@@ -150,9 +150,13 @@ Open findings of `docs/REVIEW-2026-11-15.md`; the details and the suggested fixe
 - [ ] **Allow a keyboard plugged in behind the lock even if an inhibitor is held** (finding 6).
       During a package update, for example, it stays blocked until the unlock it was needed for.
       This changes a contract that a test pins, so it needs a decision first.
-- [ ] **Recover after one failed `Lock()`** (finding 18). A single error or a lock slower than 5
-      seconds turns the automatic HID flow off until the screen locker or the app restarts. Probe
-      `GetActive` again on a timer.
+- [x] **Recover after one failed `Lock()`** (finding 18). A single error or a lock slower than 5
+      seconds turned the automatic HID flow off until the screen locker or the app restarted.
+      **Fixed 2027-01-02:** the app asks `GetActive` again every 5 seconds. A keyboard that waited for
+      the lock is allowed behind it if it came late, and gets the ordinary prompt if it did not come.
+- [ ] **Two smaller locker gaps** (left from finding 18). The locker is chosen once at startup, so a
+      different one that appears later is not noticed. A `Lock()` that reports success without locking
+      (KDE, when its `lock_screen` action is forbidden) leaves the keyboard blocked without a prompt.
 - [x] **Ask the rules, not a list of hashes, whether a keyboard is permanently allowed**
       (`docs/REVIEW-2026-11-15.md` finding 5). The list ignored the port and the rule order. A
       permanently allowed keyboard moved to another port got no reaction at all, and behind the lock

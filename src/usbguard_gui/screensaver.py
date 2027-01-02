@@ -62,6 +62,7 @@ _INHIBIT_POLL_INTERVAL = 2.0
 # while it is unavailable at startup.  The screen locker may start after
 # this app does, so the thread keeps retrying instead of giving up for the
 # app's lifetime (in which case lock() would silently no-op forever).
+# A locker that failed a call later on is asked again after the same pause.
 _CONNECT_RETRY_INTERVAL = 5.0
 
 # dbus-fast has no per-call timeout: a service that owns the name but never
@@ -134,6 +135,9 @@ class _ScreensaverThread(AsyncWorkerThread):
         self._connected = False
         self._owner_generation = 0
         self._active_revision = 0
+        # When to ask the locker for its state again after it failed a call;
+        # None while it answers.
+        self._probe_at: float | None = None
 
     @property
     def active(self) -> bool:
@@ -216,6 +220,10 @@ class _ScreensaverThread(AsyncWorkerThread):
             if self._logind and time.monotonic() - last_inhibit_poll >= _INHIBIT_POLL_INTERVAL:
                 last_inhibit_poll = time.monotonic()
                 await self._check_inhibited()
+            if self._probe_at is not None and time.monotonic() >= self._probe_at:
+                self._probe_at = time.monotonic() + _CONNECT_RETRY_INTERVAL
+                # Not awaited: a locker that hangs must not delay stop().
+                self._schedule(self._sync_active())
             await asyncio.sleep(0.1)
 
         if self._bus:
@@ -315,6 +323,12 @@ class _ScreensaverThread(AsyncWorkerThread):
 
     def _on_active_changed(self, active: bool) -> None:
         self._active_revision += 1
+        if self._probe_at is not None:
+            # The locker works again, for example after a lock that took longer
+            # than _CALL_TIMEOUT.  Report that before the lock itself: a waiting
+            # keyboard is allowed only behind a locker that is available.
+            self._probe_at = None
+            self.connected.emit(True)
         self._active = active
         log.debug("Screensaver active: %s", active)
         self.active_changed.emit(active)
@@ -328,6 +342,7 @@ class _ScreensaverThread(AsyncWorkerThread):
         if name != self._service_name:
             return
         self._owner_generation += 1
+        self._probe_at = None
         self._active = False
         # Availability is unknown until this owner's GetActive succeeds. In
         # particular, a pre-restart True must never authorize a new keyboard.
@@ -357,15 +372,22 @@ class _ScreensaverThread(AsyncWorkerThread):
             # A newer ActiveChanged signal outranks this query's snapshot.
             if revision == self._active_revision:
                 self._on_active_changed(bool(active))
+            self._probe_at = None
             self.connected.emit(True)
-        except TimeoutError:
-            log.debug("GetActive timed out")
-            if generation == self._owner_generation:
-                self.connected.emit(False)
-        except DBusError as e:
-            log.debug("GetActive failed: %s", e)
-            if generation == self._owner_generation:
-                self.connected.emit(False)
+        except Exception as e:
+            log.debug("GetActive failed: %s", "timed out" if isinstance(e, TimeoutError) else e)
+            self._on_call_failed(generation)
+
+    def _on_call_failed(self, generation: int) -> None:
+        """Report locking as unavailable and have the main loop ask again.
+
+        The locker keeps its bus name, so no NameOwnerChanged would ever report
+        it back.  A failure of an owner that has left says nothing about the
+        current one.
+        """
+        if generation == self._owner_generation:
+            self._probe_at = time.monotonic() + _CONNECT_RETRY_INTERVAL
+            self.connected.emit(False)
 
     async def _sleep(self, seconds: float) -> bool:
         """Sleep in small slices so stop() is noticed promptly.
@@ -383,18 +405,21 @@ class _ScreensaverThread(AsyncWorkerThread):
             log.warning("Cannot lock screen: screensaver proxy not available")
             self.connected.emit(False)
             return
+        generation = self._owner_generation
         try:
             if self._service is not None and self._service.lock_takes_message:
                 await asyncio.wait_for(self._proxy.call_lock(""), timeout=_CALL_TIMEOUT)
             else:
                 await asyncio.wait_for(self._proxy.call_lock(), timeout=_CALL_TIMEOUT)
+            self._probe_at = None
             self.connected.emit(True)
-        except TimeoutError:
-            log.warning("Failed to lock screen: timed out")
-            self.connected.emit(False)
-        except DBusError as e:
-            log.warning("Failed to lock screen: %s", e)
-            self.connected.emit(False)
+        except Exception as e:
+            reason = "timed out" if isinstance(e, TimeoutError) else e
+            if self._active:
+                log.debug("The screen is locked although Lock() failed: %s", reason)
+                return
+            log.warning("Failed to lock screen: %s", reason)
+            self._on_call_failed(generation)
 
     def lock(self) -> None:
         if self._proxy and self._loop:
