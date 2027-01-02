@@ -110,13 +110,14 @@ falls back to the persistent warning.
 Keyed by the port-agnostic identity `(id, serial, hash)` — never the USBGuard device number
 (per-incarnation, changes on replug) and not `dialog_identity` (which is port-strict for
 dialog retargeting and held decisions, where that strictness is right). Entries also store
-the last number, name, id, port, parent hash and an `unplugged` flag.
+the last number, name, id, port, parent hash, whether the device is present, and whether
+the running USBGuard was asked about it (its numbers restart with the daemon).
 
 | State | Entered when | Device | Exit |
 |---|---|---|---|
 | **Armed** | An auto-allow behind the lock: insert-while-locked (only-keyboard case), the lock-flow allow, or the snapshot safety net | Allowed while the screen is locked | Unlock → **Quarantined** or **exempt**; REMOVE before unlock → drop the entry |
 | **Quarantined** | Unlock, after the block is confirmed, device still present, exemption not applicable | Blocked (`BLOCK/UNCHANGED`) | REMOVE → **Quarantined-absent**; Block click (Always only) → **Resolved (blocked)**; Keep click (Once/Always) → **Resolved (kept)** |
-| **Quarantined-absent** | REMOVE after quarantine | Gone; entry survives | INSERT same identity while unlocked, no other live input → **Replugged** (allowed, bypassing the five-second lock flow); the same with another live input or a permanent block rule → back to **Quarantined**, still blocked, the warning now targets the returned instance; tray notice if the port differs in both cases; INSERT while locked → normal flow, entry stays; Block click → resolved |
+| **Quarantined-absent** | REMOVE after quarantine | Gone; entry survives | INSERT same identity while unlocked, no other live input → **Replugged** (allowed, bypassing the five-second lock flow); the same with another live input, a permanent block rule or no daemon → back to **Quarantined**, still blocked, the warning now targets the returned instance; tray notice if the port differs in both cases; INSERT while locked → normal flow, entry stays; Block click → resolved |
 | **Resolved (blocked)** | Block click — always Block Always, here or in the device list | Permanent block rule; from Quarantined-absent it is synthesized from the stored identity (no live device number — the durable-write path, not `apply_device_policy`) | — |
 | **Resolved (kept)** | Keep click, or the device is allowed by a rule or from the device list | Once: `ALLOW/UNCHANGED`, leaves no trace. Always: a permanent allow rule | Once: a later auto-allow → **Armed** again. Always: future insertions arrive already allowed and never arm |
 
@@ -252,6 +253,7 @@ The enumeration trusts the kernel; the kernel trusts only the bus topology.
    manual Allow works — the click is the proof (finding 7 removed).
 10. **Daemon down at unlock.** The block cannot be sent; Allow stays disabled, the failure
     is surfaced, retried on reconnect (finding 13's silent return is not acceptable here).
+    The retry first looks up the device's new number (§6.16).
 11. **Dock/KVM re-enumeration each lock.** Re-arms each cycle → warning each unlock until
     the user clicks Keep Always; then insertions arrive already allowed and never arm again.
 
@@ -293,6 +295,19 @@ The enumeration trusts the kernel; the kernel trusts only the bus topology.
     entry stays, the next unlock re-evaluates.
 15. **Non-HID deferrals** keep the correlated unlock summary; HID devices are never mixed
     into that set.
+16. **Daemon restart.** A stored number may now name another device, so nothing is allowed
+    or blocked by it until a fresh snapshot finds the device by its identity. A failed
+    snapshot is asked for again after 5 seconds, doubling up to 60.
+    - An open warning: Keep is disabled until then, and the device's own port is preferred.
+      Block Always needs no number, so it works as soon as USBGuard is back.
+    - An open prompt: it refuses a choice until a snapshot shows whether the device is there.
+      An *Allow Always* for an absent device only writes the rule, which would leave a
+      connected one blocked.
+    - An armed device: the block at unlock waits for the new number, and the unlock asks at
+      once if the last snapshot failed. A restart behind the lock also ends the temporary
+      allow, so an owner whose only keyboard this is has to replug it to type the password.
+    - A device waiting for the five-second lock, or for a decision the owner already made:
+      it goes through the insert flow again.
 
 ## 7. Residual risks (accepted, documented — not hidden)
 

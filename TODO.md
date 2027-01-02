@@ -103,6 +103,11 @@
       `active_changed` handling, so its Allow actions stay live behind a lock. The window is
       normally covered by the locker, but it is the same Allow surface M5 closed for dialogs;
       disable its Allow actions while `screensaver.active`.
+- [ ] **Devices deferred to the unlock prompt are lost when USBGuard restarts behind the lock.** They
+      are kept by device number only (`_screensaver_pending_devices`, `_pending_unlock_cycles`), and
+      the numbers restart with the daemon. The device stays blocked, but the unlock does not prompt
+      for it, or prompts for another blocked device that now has the number. Keep the identity with
+      the number, as the rest of the engine does.
 
 
 ### Review follow-ups (Low)

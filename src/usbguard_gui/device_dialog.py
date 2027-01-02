@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import TYPE_CHECKING
 
 from PyQt6.QtCore import Qt, QTimer, pyqtSignal
@@ -10,7 +11,7 @@ from PyQt6.QtWidgets import QDialog, QDialogButtonBox, QFormLayout, QLabel, QMes
 
 from usbguard_gui.device import Device, DeviceTarget, Persistence
 from usbguard_gui.gate import BlockReason, block_reason
-from usbguard_gui.ui_strings import DAEMON_NOT_CONNECTED_WARNING, MESSAGE_BOX_TITLE
+from usbguard_gui.ui_strings import DAEMON_NOT_CONNECTED_WARNING, DEVICE_LOOKUP_WARNING, MESSAGE_BOX_TITLE
 
 if TYPE_CHECKING:
     from PyQt6.QtWidgets import QWidget
@@ -50,6 +51,7 @@ class DeviceActionDialog(QDialog):
         self._remaining = timeout
         self._cleanup_done = False
         self._device_present = True
+        self._awaiting_lookup = False
 
         self.setWindowTitle("New USB Device")
         self.setWindowFlags(self.windowFlags() | Qt.WindowType.WindowStaysOnTopHint)
@@ -133,9 +135,23 @@ class DeviceActionDialog(QDialog):
         recorded and applied the moment it reappears, rather than being lost
         because the user was a second too slow.
         """
-        if self._device_present == present:
+        if self._device_present == present and not self._awaiting_lookup:
             return
         self._device_present = present
+        self._awaiting_lookup = False
+        self._update_timeout_label()
+
+    def await_lookup(self, placeholder: int) -> None:
+        """Refuse choices until the daemon has named the device again.
+
+        Its numbers restart with it, so the one shown here is replaced by a
+        placeholder.  Whether the device is still on the bus is unknown, and
+        `Allow Always` needs to know: for an absent device it only writes the
+        rule, which does nothing for one that is connected.
+        """
+        self.device = replace(self.device, number=placeholder)
+        self._device_present = False
+        self._awaiting_lookup = True
         self._update_timeout_label()
 
     @property
@@ -186,6 +202,14 @@ class DeviceActionDialog(QDialog):
         was told "device stays blocked" while their choice was in fact still
         live and waiting for the device to come back.
         """
+        if not self._client.connected:
+            self._timeout_label.setText("USBGuard is not running - you can choose when it is back "
+                                        f"(auto-close in {self._remaining}s)")
+            return
+        if self._awaiting_lookup:
+            self._timeout_label.setText("Waiting for USBGuard to report this device "
+                                        f"(auto-close in {self._remaining}s)")
+            return
         if not self._device_present:
             # The notice is held, but the clock is not hidden with it: the user
             # can still click while the device is away, so they need to see how
@@ -200,15 +224,20 @@ class DeviceActionDialog(QDialog):
 
         The dialog stays open so the user can retry once the connection is
         back — silently accepting the click would make them believe the
-        action was applied.  Only a disconnected daemon refuses a click: a
-        manual allow is never lock-gated.
+        action was applied.  Only a daemon that is disconnected, or that has not
+        named the device since, refuses a click: a manual allow is never
+        lock-gated.
         """
-        reason = block_reason(self._client.connected)
-        if reason is BlockReason.DAEMON_DISCONNECTED:
+        warning = None
+        if block_reason(self._client.connected) is BlockReason.DAEMON_DISCONNECTED:
+            warning = DAEMON_NOT_CONNECTED_WARNING
+        elif self._awaiting_lookup:
+            warning = DEVICE_LOOKUP_WARNING
+        if warning is not None:
             # open(), not QMessageBox.warning(): that runs a nested event loop, in
             # which the countdown can delete this dialog while the box it owns is
             # still executing -- a double free that takes the tray app down.
-            box = QMessageBox(QMessageBox.Icon.Warning, MESSAGE_BOX_TITLE, DAEMON_NOT_CONNECTED_WARNING,
+            box = QMessageBox(QMessageBox.Icon.Warning, MESSAGE_BOX_TITLE, warning,
                               QMessageBox.StandardButton.Ok, self)
             box.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
             box.open()
@@ -339,6 +368,19 @@ class QuarantineDialog(QDialog):
             "" if present else
             "The device is unplugged. Plug it back in to choose Keep, or block it permanently. "
             "If it is your only input, plugging it back in keeps it."
+        )
+
+    def set_daemon_away(self) -> None:
+        """Hold Keep until the daemon reports the device again.
+
+        Keep acts on the daemon's number for the device, which is unknown until
+        then.  Block Always writes a rule that names the device, so it stays.
+        """
+        self._btn_keep_once.setEnabled(False)
+        self._btn_keep_always.setEnabled(False)
+        self._status.setText(
+            "USBGuard stopped or restarted. You can choose Keep when it reports this device again. "
+            "If it does not, unplug the device and plug it back in."
         )
 
     def allow_close(self) -> None:

@@ -257,6 +257,7 @@ to the GUI only through signals — it never touches QtWidgets:
 | `show_dialog`     | `Device`                         | a device needs a fresh prompt                    | `_show_device_dialog`        |
 | `review_locked_allow` | `Device`                     | a HID allow from the lock was revoked at unlock  | `_show_review_dialog`        |
 | `dialog_retarget` | `Device`                         | a returning instance supersedes an open dialog   | `_retarget_device_dialog`    |
+| `devices_relocated` | `list[Device] \| None`        | the daemon came back and numbered its devices anew; `None`: the lookup failed | `_on_devices_relocated` (owns the retry `QTimer`) |
 | `notify`          | `str, str, str, int` (title, body, semantic icon, timeout) | lock-availability, handback and revoke-failure notices | `_on_engine_notify` (maps the icon to `QSystemTrayIcon.MessageIcon`) |
 | `schedule_lock`   | —                                | a HID device entered the pending set — start the deferred delay (never restarted) | `_schedule_hid_lock` (owns the single-shot `QTimer`) |
 
@@ -268,8 +269,9 @@ methods: the `on_*` slots wired to the client and the screensaver monitor,
 the decision entry points (`on_device_inserted`, `on_device_allowed`,
 `on_device_removed`, `apply_pending_decision`, `apply_user_decision`,
 `cancel_pending_device`, `lock_for_pending_hid`,
-`retry_pending_unlock_cycles`, `on_hid_treatment_changed`) and three
-accessors (`has_pending_hid`, `last_prompted`, `mark_prompted`).  The
+`retry_pending_unlock_cycles`, `forget_device_numbers`, `relocate_devices`,
+`on_hid_treatment_changed`) and four accessors (`has_pending_hid`,
+`needs_relocation`, `last_prompted`, `mark_prompted`).  The
 underscore state is the engine's own.
 
 ## Error Handling

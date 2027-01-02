@@ -16,6 +16,10 @@ DAEMON_NOT_CONNECTED_WARNING = (
     "The USBGuard daemon is not connected.\nThe action was not applied — "
     "try again once the connection is restored."
 )
+DEVICE_LOOKUP_WARNING = (
+    "USBGuard restarted and has not reported this device yet.\nThe action was not applied — "
+    "try again in a moment."
+)
 
 # Tray notification titles (the first argument of showMessage).
 LOCK_UNAVAILABLE_NOTICE_TITLE = "Screen locking unavailable"

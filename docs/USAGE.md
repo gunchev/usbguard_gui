@@ -91,6 +91,8 @@ using its current device ID and rule. Parent hash and port are part of the ident
 identical hubs can share a device hash, so moving to another port requires a new
 decision rather than inheriting another device's dialog or held choice. An existing
 dialog updates on every return, including when the device returns already allowed.
+If USBGuard restarts while a dialog is open, the dialog takes no choice until USBGuard has
+reported its devices again, and closes without a decision if the device is already allowed.
 The one exception is the HID contract below: a held *Allow* for a device with a
 HID interface hands the live authorization back to the lock-first flow rather
 than bypassing it. That held *Once* does not carry its other half there — no permanent
@@ -155,9 +157,8 @@ unlock**: it is blocked first, before any prompt or notice can be answered, and 
 persistent window — no timeout, no Escape, no default Allow — lists it with three choices:
 **Keep Once** (allowed until unplugged), **Keep Always** (a permanent rule — dock and KVM
 users want this; it ends the warnings for good) and **Block Always** (a permanent block
-rule). If the USBGuard daemon is disconnected when you choose, nothing is applied: a
-notice says so and the window stays open for another try.
-The window closes by itself if a rule or the device
+rule). If USBGuard stops or restarts while the window is open, **Keep** waits until USBGuard
+is back and reports the device again. The window closes by itself if a rule or the device
 list allows the device, or if you choose **Block Always** in the device list.
 
 **If the blocked device is your only input**, unplug it and plug it back in: the replug —
