@@ -564,6 +564,74 @@ class TestScreensaverRecoversAfterAFailedCall:
 
         assert ("connected", True) not in events
 
+    @pytest.mark.parametrize("answer", [True, False])
+    def test_a_lock_before_the_first_answer_of_a_new_owner_waits(self, answer) -> None:
+        """The app holds a keyboard back while locking counts as unavailable, so a
+        lock reported too early would leave the only keyboard blocked behind it."""
+        from usbguard_gui.screensaver import SCREENSAVER_BUS_NAME
+
+        thread, events = self._thread()
+
+        async def get_active():
+            thread._on_active_changed(True)
+            assert events == [("connected", False)]
+            return answer
+
+        thread._proxy.call_get_active = get_active
+        thread._on_name_owner_changed(SCREENSAVER_BUS_NAME, "", ":new")
+        asyncio.run(thread._sync_active())
+
+        assert events == [("connected", False), ("connected", True), ("active", True)]
+        assert thread.active
+
+    def test_an_unlock_before_the_first_answer_is_reported_at_once(self) -> None:
+        """What was allowed behind the lock must not stay live until the locker answers."""
+        from usbguard_gui.screensaver import SCREENSAVER_BUS_NAME
+
+        thread, events = self._thread()
+
+        async def get_active():
+            thread._on_active_changed(True)
+            thread._on_active_changed(False)
+            assert events == [("connected", False), ("active", False)]
+            return True
+
+        thread._proxy.call_get_active = get_active
+        thread._on_name_owner_changed(SCREENSAVER_BUS_NAME, "", ":new")
+        asyncio.run(thread._sync_active())
+
+        assert events == [("connected", False), ("active", False), ("connected", True)]
+        assert not thread.active
+
+    def test_a_newer_answer_outranks_a_lock_that_waited(self) -> None:
+        """The screen was unlocked again while the locker did not answer."""
+        from usbguard_gui.screensaver import SCREENSAVER_BUS_NAME
+
+        thread, events = self._thread()
+
+        async def lock_without_an_answer():
+            thread._on_active_changed(True)
+            raise TimeoutError
+
+        thread._proxy.call_get_active = lock_without_an_answer
+        thread._on_name_owner_changed(SCREENSAVER_BUS_NAME, "", ":new")
+        asyncio.run(thread._sync_active())
+        thread._proxy.call_get_active = AsyncMock(return_value=False)
+        asyncio.run(thread._sync_active())
+
+        assert events == [("connected", False)] * 2 + [("connected", True), ("active", False)]
+
+    def test_a_lock_seen_before_a_restart_is_not_reported_after_it(self) -> None:
+        from usbguard_gui.screensaver import SCREENSAVER_BUS_NAME
+
+        thread, events = self._thread(call_get_active=AsyncMock(return_value=False))
+        thread._on_name_owner_changed(SCREENSAVER_BUS_NAME, "", ":second")
+        thread._on_active_changed(True)
+        thread._on_name_owner_changed(SCREENSAVER_BUS_NAME, ":second", ":third")
+        asyncio.run(thread._sync_active())
+
+        assert events == [("connected", False)] * 2 + [("connected", True), ("active", False)]
+
     def test_a_departed_owners_failure_says_nothing_about_the_new_one(self) -> None:
         from usbguard_gui.screensaver import SCREENSAVER_BUS_NAME
 
@@ -577,7 +645,8 @@ class TestScreensaverRecoversAfterAFailedCall:
         thread._proxy.call_lock = lock_while_the_owner_changes
         asyncio.run(thread._do_lock())
 
-        assert events[-1] == ("connected", True)
+        assert ("connected", True) in events
+        assert events[-1] != ("connected", False)
 
 
 class TestConfirmingALock:
