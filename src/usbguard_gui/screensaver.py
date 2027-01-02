@@ -78,6 +78,9 @@ _CALL_TIMEOUT = 5.0
 # started a moment ago does not expect the signal yet and is killed by it.
 _LOCK_SETTLE_TIME = 2.0
 
+# Seconds that a locker gets to refuse a lock after it has answered GetActive.
+_LOCK_REFUSAL_TIME = 0.5
+
 # GNOME sets logind's LockedHint without waiting for the answer.
 _LOCKED_HINT_TIMEOUT = 2.0
 
@@ -477,9 +480,14 @@ class _ScreensaverThread(AsyncWorkerThread):
         generation = self._owner_generation
         try:
             await asyncio.wait_for(self._call_lock(), timeout=_CALL_TIMEOUT)
-            # KDE reports success even when an administrator has forbidden the
-            # lock, so ask whether the screen did lock.
-            self._probe_at = None if self._active else time.monotonic() + _CONNECT_RETRY_INTERVAL
+            self._probe_at = None
+            if not self._active:
+                # The lockers report the lock before they answer, so this request
+                # had no effect.  KDE reports success even when an administrator
+                # has forbidden the lock.  Ask whether the screen did lock, and
+                # do not take a later idle lock for this one.
+                self._probe_at = time.monotonic() + _CONNECT_RETRY_INTERVAL
+                self._lock_sent_at = None
             self.connected.emit(True)
         except Exception as e:
             reason = "timed out" if isinstance(e, TimeoutError) else e
@@ -524,15 +532,17 @@ class _ScreensaverThread(AsyncWorkerThread):
                     return
                 if (generation, revision) != (self._owner_generation, self._active_revision):
                     return
-                # Older MATE never answers Lock(), so its answer is not awaited.
+                # Older MATE never answers Lock(), so no answer is not a failure.
                 # D-Bus keeps the order: a locker that answers GetActive has
-                # handled the Lock() sent before it.
+                # received the Lock() sent before it.
                 lock = asyncio.ensure_future(self._call_lock())
                 await asyncio.sleep(0)
             active = bool(await asyncio.wait_for(self._proxy.call_get_active(), timeout=_CALL_TIMEOUT))
-            if lock is not None and lock.done() and (error := lock.exception()) is not None:
-                log.warning("The active screen could not be locked: %s", error)
-                confirmed = False
+            if lock is not None:
+                answered, _ = await asyncio.wait({lock}, timeout=_LOCK_REFUSAL_TIME)
+                if answered and (error := lock.exception()) is not None:
+                    log.warning("The active screen could not be locked: %s", error)
+                    confirmed = False
         except Exception as e:
             log.warning("The screen lock could not be confirmed: %s", "timed out" if isinstance(e, TimeoutError) else e)
             self._on_call_failed(generation)

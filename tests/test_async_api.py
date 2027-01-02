@@ -699,10 +699,12 @@ class TestConfirmingALock:
 
     def test_the_apps_own_lock_needs_no_second_one(self) -> None:
         """Otherwise the new keyboard misses the first letters of the password."""
-        thread, events, calls = self._thread()
+        async def lock():
+            thread._on_active_changed(True)
+
+        thread, events, calls = self._thread(lock=lock)
         thread._on_active_changed(False)
         asyncio.run(thread._do_lock())
-        thread._on_active_changed(True)
         calls.clear()
         events.clear()
 
@@ -713,6 +715,19 @@ class TestConfirmingALock:
 
     def test_an_idle_lock_after_a_failed_one_is_not_the_apps_own(self) -> None:
         thread, _events, calls = self._thread(lock=AsyncMock(side_effect=OSError("busy")))
+        thread._on_active_changed(False)
+        asyncio.run(thread._do_lock())
+        thread._on_active_changed(True)
+        thread._active_since -= 60
+        calls.clear()
+
+        asyncio.run(thread._do_confirm_lock())
+
+        assert calls == ["Lock", "GetActive"]
+
+    def test_an_idle_lock_after_one_without_an_effect_is_not_the_apps_own(self) -> None:
+        """KDE answers a forbidden Lock() with success, and its idle lock has a grace period."""
+        thread, _events, calls = self._thread()
         thread._on_active_changed(False)
         asyncio.run(thread._do_lock())
         thread._on_active_changed(True)
@@ -745,6 +760,18 @@ class TestConfirmingALock:
 
     def test_a_refused_lock_is_not_confirmed(self) -> None:
         thread, events, _calls = self._thread(lock=AsyncMock(side_effect=DBusError("org.example.Error", "no")))
+
+        asyncio.run(thread._do_confirm_lock())
+
+        assert events == [("confirmed", False)]
+
+    def test_a_late_refusal_counts_too(self) -> None:
+        """A locker may answer GetActive before it has finished with Lock()."""
+        async def refuse_late():
+            await asyncio.sleep(0.1)
+            raise DBusError("org.example.Error", "no")
+
+        thread, events, _calls = self._thread(lock=refuse_late)
 
         asyncio.run(thread._do_confirm_lock())
 
