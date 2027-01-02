@@ -93,7 +93,7 @@
       identical in both hosts — same `gate.py` calls, same ordering — and the shared test suite has to
       run against both, or the "proof" only proves the copy. Terminal-only hosts also lose the
       polkit-agent path and any notification surface, so scope it to the device list + action dialog.
-- [ ] Broader DE testing beyond the 1.0 targets: GNOME (with systray extension), LXDE, others, and the
+- [ ] Broader DE testing beyond the 1.0 targets: LXDE, others, real hardware, and the
       confirmed lock on Cinnamon, MATE and light-locker.
 - [ ] Warn when an action would leave no local input device. **Warn, never forbid** — the app
       cannot see BMC/IPMI/serial console/SSH, so any hard prohibition is wrong for a real share
@@ -214,7 +214,12 @@ Open findings of `docs/REVIEW-2026-11-15.md`; the details and the suggested fixe
       one notification per session + "dead" tray icon variant (second SVG in RPM/theme + dev-mode fallback).
       **Done 2027-01-02.** Only the first rule without conditions counts, so an `allow` behind a bare `block`
       is no reason to warn.
-- [ ] Test on LXQT (and XFCE if that machine is reachable), and the confirmed lock (finding 3) on
+- [x] Test on LXQT (and XFCE if that machine is reachable), and the confirmed lock (finding 3) on
       GNOME too: plug in a keyboard while the screen is blank but not locked, and while it waits for
       a delayed lock. The screen must ask for the password before the keyboard works.
+      **Done 2027-01-02** in virtual machines with Fedora 45 (GNOME 51, Xfce 4.20, LXQt 2.5);
+      `docs/VM-TESTS.md` repeats it. GNOME and Xfce lock first. LXQt has no locker that the app can use,
+      so there it only prompts. Found and fixed: GNOME's own rule allowed every device, Xfce started the app
+      before its panel was ready, a blank Xfce screen with locking turned off counted as locked, and Enter or
+      Space kept a keyboard that was disabled after the unlock. Real hardware was not tested.
 - [ ] Release v1.0 (`release.py`).
