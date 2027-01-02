@@ -537,6 +537,21 @@ class TestScreensaverRecoversAfterAFailedCall:
 
         assert events == [("active", True)]
 
+    @pytest.mark.parametrize("locked", [True, False])
+    def test_a_lock_without_an_effect_is_asked_about(self, locked) -> None:
+        """KDE with the lock_screen action forbidden reports success and does nothing."""
+        thread, events = self._thread()
+
+        async def lock():
+            if locked:
+                thread._on_active_changed(True)
+
+        thread._proxy.call_lock = lock
+        asyncio.run(thread._do_lock())
+
+        assert (thread._probe_at is None) is locked
+        assert events[-1] == ("connected", True)
+
     def test_a_new_owner_is_not_trusted_for_an_old_failure(self) -> None:
         """After a restart only the new owner's GetActive restores availability."""
         from usbguard_gui.screensaver import SCREENSAVER_BUS_NAME
