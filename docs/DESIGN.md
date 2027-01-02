@@ -33,7 +33,7 @@ dependencies = [
 | `device_dialog.py` | `DeviceActionDialog`                        | Per-device Allow/Block × Always/Once prompt |
 | `device_list.py`   | `DeviceListWindow` (+ table models)         | Device list window                         |
 | `settings.py`      | `SettingsProtocol`, `Settings`              | Settings seam (Protocol) + QSettings-backed singleton |
-| `gate.py`          | `block_reason()`, `lock_gate_open()`, `hid_allow_gated()` | Single action-gate authority: daemon first, then the narrow lock rule (HID allow × special treatment × lock unavailable) |
+| `gate.py`          | `block_reason()`, `lock_gate_open()` | Single action-gate authority: only a disconnected daemon refuses a click; the lock guards the automatic HID flow |
 
 ## Architecture
 
@@ -234,13 +234,13 @@ without a handler retain the client-only API used by their isolated tests.
 | `active_changed`    | `bool`     | the chosen locker's ActiveChanged D-Bus signal    |
 | `inhibit_changed`   | `bool`     | logind ListInhibitors poll (idle-block mode)      |
 
-While `connection_changed` is `False` (screen locking unavailable), the app
-refuses the one action the lock exists to guard: allowing a HID device while
-special HID treatment is enabled.  Block, Reject and non-HID allows keep
-working — denying a suspicious device must not depend on the locker — and
-with the treatment disabled nothing is gated (availability changes become
-log-only).  See `gate.py` for the rule and `README.md` for the user-facing
-contract.
+While `connection_changed` is `False` (screen locking unavailable), the
+automatic HID flow does not run: a HID device gets an ordinary prompt instead
+of an allow behind the lock.  A click is never lock-gated, so every action in
+the prompt and the device list keeps working.  With special HID treatment
+disabled there is no automatic flow either, and availability changes are
+log-only.  See `gate.py` for the rule and `docs/USAGE.md` → *HID Devices* for
+the user-facing contract.
 
 Screen-locker owner changes invalidate the cached lock state without emitting a
 synthetic unlock event. Availability is restored only after `GetActive` succeeds
@@ -255,7 +255,9 @@ to the GUI only through signals — it never touches QtWidgets:
 | Signal            | Parameters                       | Emitted by                                      | Wired to (app side)          |
 |-------------------|----------------------------------|--------------------------------------------------|------------------------------|
 | `show_dialog`     | `Device`                         | a device needs a fresh prompt                    | `_show_device_dialog`        |
-| `review_locked_allow` | `Device`                     | a HID allow from the lock was revoked at unlock  | `_show_review_dialog`        |
+| `quarantine_opened` | `QuarantineEntry`              | a HID allow from the lock was revoked at unlock and needs the warning | `_on_quarantine_opened` |
+| `quarantine_updated` | `QuarantineEntry`             | the device of an open warning left, returned or has to be looked up | `_on_quarantine_updated` |
+| `quarantine_closed` | `QuarantineKey`                | the warning is resolved                          | `_on_quarantine_closed`      |
 | `dialog_retarget` | `Device`                         | a returning instance supersedes an open dialog   | `_retarget_device_dialog`    |
 | `devices_relocated` | `list[Device] \| None`        | the daemon came back and numbered its devices anew; `None`: the lookup failed | `_on_devices_relocated` (owns the retry `QTimer`) |
 | `notify`          | `str, str, str, int` (title, body, semantic icon, timeout) | lock-availability, handback and revoke-failure notices | `_on_engine_notify` (maps the icon to `QSystemTrayIcon.MessageIcon`) |
