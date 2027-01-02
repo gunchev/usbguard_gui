@@ -365,12 +365,14 @@ class TestAllowRefusedBehindTheLock:
         assert set(tray_app._open_dialogs) == {1}
         assert tray_app._quarantine_dialogs == {}
 
-    @pytest.mark.parametrize(("number", "refused"), [(1, False), (2, True)], ids=["unclear error", "another device"])
-    def test_what_may_be_active_is_still_revoked(self, tray_app, fake_client, fake_screensaver, number,
+    @pytest.mark.parametrize(("number", "action", "refused"), [
+        (1, "allow", False), (2, "allow", True), (1, "block", True),
+    ], ids=["unclear error", "another device", "refused block"])
+    def test_what_may_be_active_is_still_revoked(self, tray_app, fake_client, fake_screensaver, number, action,
                                                  refused) -> None:
         identity = self._allow_behind_the_lock(tray_app, fake_client, fake_screensaver)
 
-        fake_client.apply_failed.emit(number, "allow", "No reply.", refused)
+        fake_client.apply_failed.emit(number, action, "No reply.", refused)
 
         assert list(tray_app._engine._locked_allows) == [identity]
 
@@ -380,7 +382,7 @@ class TestAllowRefusedBehindTheLock:
         fake_screensaver._active = False
         fake_screensaver.active_changed.emit(False)
 
-        fake_client.apply_failed.emit(1, "block", "Not authorized.", True)
+        fake_client.apply_failed.emit(1, "allow", "Not authorized.", True)
 
         assert list(tray_app._engine._locked_allows) == [identity]
 

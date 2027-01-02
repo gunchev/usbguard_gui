@@ -300,7 +300,7 @@ class USBGuardTrayApp:
     def _on_apply_failed(self, device_id: int, action: str, reason: str, _refused: bool) -> None:
         self._tray.showMessage(
             DECISION_NOT_APPLIED_NOTICE_TITLE,
-            f"The {action} for device {device_id} did not take effect.\n{reason}",
+            f"The {action} for device {device_id} failed.\n{reason}",
             QSystemTrayIcon.MessageIcon.Warning,
             15000,
         )
