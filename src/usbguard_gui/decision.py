@@ -678,12 +678,11 @@ class DecisionEngine(QObject):
     def _remember_auto_allow(self, device: Device, *, unverified: bool) -> None:
         """Remember a temporary HID allow made behind the lock.
 
-        The unlock revokes these before offering any review.  A device the
-        daemon already allows permanently is not ours to revoke, so it is
-        left out.
+        The unlock revokes these before offering any review.  The known rules
+        are not asked whether the device is allowed anyway: they can be out of
+        date.  The daemon reports its own allow, and `on_device_allowed` then
+        forgets the device.
         """
-        if self._is_permanently_allowed(device):
-            return
         identity = dialog_identity(device)
         self._locked_allows[identity] = _LockedAllow(device.number, identity, device.via_port, unverified)
         log.info("HID device %s (id %d) auto-allowed behind the lock -- it is revoked at unlock",
@@ -907,16 +906,14 @@ class DecisionEngine(QObject):
         self._hid_pending_devices = set()
         self._hid_pending_info.clear()
         inventory = read_input_inventory()
-        armed = bool(self._locked_allows)
         for device in devices:
-            if armed or not self._armed_device_may_be_only_keyboard(device, inventory):
+            if self._locked_allows or not self._armed_device_may_be_only_keyboard(device, inventory):
                 log.info("HID device %d is not the first possible only-keyboard -- deferring it to the unlock "
                          "prompt", device.number)
                 self._screensaver_pending_devices.add(dialog_identity(device))
                 continue
             self._client.apply_device_policy(device.number, DeviceTarget.ALLOW, persistence=Persistence.UNCHANGED)
             self._remember_auto_allow(device, unverified=inventory is None or self._input_baseline is None)
-            armed = True
 
     def on_lock_availability_changed(self, available: bool) -> None:
         """Track lock availability; notice the user on the first confirmed
@@ -1168,6 +1165,10 @@ class DecisionEngine(QObject):
         bookkeeping and calls `_cancel_pending_device` directly.
         """
         self._interrupted_hid.discard(dialog_identity(device))
+
+        # No signal tells of a rule that was added or removed on the command line.
+        # The answer comes too late for this device and in time for the next one.
+        self._client.list_rules()
 
         # Synchronize retained dialogs even when this insertion will not
         # prompt (already allowed, HID lock flow, or screensaver deferral).
