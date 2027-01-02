@@ -390,6 +390,33 @@ def test_a_restarted_locker_is_not_replaced(qtbot, private_session_bus, monkeypa
             monitor.stop()
 
 
+def test_a_locker_that_restarts_behind_the_lock_is_available_first(qtbot, private_session_bus):
+    """A keyboard plugged in meanwhile is allowed only behind an available locker."""
+    with _running_lockers([_FREEDESKTOP]) as stubs:
+        monitor = ScreensaverMonitor()
+        events: list[tuple[str, bool]] = []
+        monitor.connection_changed.connect(lambda value: events.append(("connected", value)))
+        monitor.active_changed.connect(lambda value: events.append(("active", value)))
+        try:
+            monitor.connect()
+            qtbot.waitUntil(lambda: monitor.connected, timeout=5000)
+            stubs[0].stop()
+            qtbot.waitUntil(lambda: not monitor.connected, timeout=5000)
+            events.clear()
+
+            restarted = _StubLocker(_FREEDESKTOP)
+            restarted.active = True
+            restarted.start()
+            try:
+                qtbot.waitUntil(lambda: monitor.active, timeout=5000)
+            finally:
+                restarted.stop()
+
+            assert events[:3] == [("connected", False), ("connected", True), ("active", True)]
+        finally:
+            monitor.stop()
+
+
 def test_no_service_reports_disconnected(qtbot, private_session_bus):
     monitor = ScreensaverMonitor()
     events: list[bool] = []

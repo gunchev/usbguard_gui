@@ -154,6 +154,10 @@ class _ScreensaverThread(AsyncWorkerThread):
         # None while it answers.
         self._probe_at: float | None = None
         self._service_gone = False  # left the bus, and has not returned
+        # Whether the owner of the name has answered or reported since it took it.
+        self._owner_confirmed = True
+        # A lock reported while the first answer of a new owner is awaited.
+        self._early_lock = False
         self._active_since = 0.0
         self._lock_sent_at: float | None = None
         # Whether this activation is known to need a password, because the app
@@ -285,6 +289,16 @@ class _ScreensaverThread(AsyncWorkerThread):
         self._service = service
         self._service_name = service.bus_name
         self._service_gone = False
+        self._owner_confirmed = False
+
+    def _report_available(self) -> None:
+        """Report a locker that works, always before the state of its screen.
+
+        A waiting keyboard is allowed only behind a locker that is available.
+        """
+        self._probe_at = None
+        self._owner_confirmed = True
+        self.connected.emit(True)
 
     async def _replace_service(self) -> None:
         """Look for another locker while the one in use is not on the bus.
@@ -366,10 +380,14 @@ class _ScreensaverThread(AsyncWorkerThread):
         self._active_revision += 1
         if self._probe_at is not None:
             # The locker works again, for example after a lock that took longer
-            # than _CALL_TIMEOUT.  Report that before the lock itself: a waiting
-            # keyboard is allowed only behind a locker that is available.
-            self._probe_at = None
-            self.connected.emit(True)
+            # than _CALL_TIMEOUT.
+            self._report_available()
+        if not self._owner_confirmed:
+            # _sync_active passes a lock on, after it has reported the locker as
+            # available.  An unlock cannot wait: it revokes what was allowed.
+            self._early_lock = active
+            if active:
+                return
         if active and not self._active:
             self._active_since = time.monotonic()
             self._lock_is_real = (self._lock_sent_at is not None
@@ -393,6 +411,7 @@ class _ScreensaverThread(AsyncWorkerThread):
         # A restart takes a moment, so wait before looking for another locker.
         self._probe_at = None if new_owner else time.monotonic() + _CONNECT_RETRY_INTERVAL
         self._active = False
+        self._owner_confirmed = False
         # Availability is unknown until this owner's GetActive succeeds. In
         # particular, a pre-restart True must never authorize a new keyboard.
         self.connected.emit(False)
@@ -414,15 +433,16 @@ class _ScreensaverThread(AsyncWorkerThread):
         if generation != self._owner_generation or self._proxy is None:
             return
         revision = self._active_revision
+        self._early_lock = False  # the answer is newer than anything before this question
         try:
             active = await asyncio.wait_for(self._proxy.call_get_active(), timeout=_CALL_TIMEOUT)
             if generation != self._owner_generation:
                 return
+            early_lock = self._early_lock and not self._owner_confirmed
+            self._report_available()
             # A newer ActiveChanged signal outranks this query's snapshot.
-            if revision == self._active_revision:
-                self._on_active_changed(bool(active))
-            self._probe_at = None
-            self.connected.emit(True)
+            if early_lock or revision == self._active_revision:
+                self._on_active_changed(early_lock or bool(active))
         except Exception as e:
             log.debug("GetActive failed: %s", "timed out" if isinstance(e, TimeoutError) else e)
             self._on_call_failed(generation)
