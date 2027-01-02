@@ -6,7 +6,7 @@ import asyncio
 import logging
 from typing import Any
 
-from dbus_fast import BusType, DBusError
+from dbus_fast import BusType, DBusError, MessageFlag
 from dbus_fast.aio import MessageBus
 from PyQt6.QtCore import QObject, pyqtSignal
 
@@ -32,6 +32,11 @@ USBGUARD_POLICY_IFACE = "org.usbguard.Policy1"
 # means "append at the end".  Verified against usbguard 1.1.4: the rule landed
 # after the last existing one and came back with a fresh id.
 _APPEND_RULE_AT_END = (1 << 32) - 3
+
+# USBGuard lets polkit ask for a password only when the message carries this flag;
+# without it everybody whom the polkit rules do not let through is refused.  Only
+# for what follows a click: behind the lock nobody could answer.
+_MAY_PROMPT = MessageFlag.ALLOW_INTERACTIVE_AUTHORIZATION
 
 _PERMISSION_ERRORS = frozenset(
     [
@@ -391,11 +396,11 @@ class _DBusThread(AsyncWorkerThread):
             return
         self.list_devices_correlated.emit(request_id, devices)
 
-    async def _apply_live(self, device_id: int, target: DeviceTarget, permanent: bool) -> int:
+    async def _apply_live(self, device_id: int, target: DeviceTarget, permanent: bool, flags: MessageFlag) -> int:
         """applyDevicePolicy, with a device that will not come up re-raised as
         `_DeviceBringUpError` carrying what the user needs to be told."""
         try:
-            return await self._devices_iface.call_apply_device_policy(device_id, int(target), permanent)
+            return await self._devices_iface.call_apply_device_policy(device_id, int(target), permanent, flags=flags)
         except DBusError as e:
             summary = device_bring_up_failure(e, target)
             if summary is None:
@@ -405,14 +410,14 @@ class _DBusThread(AsyncWorkerThread):
                 # Only Allow leaves a half-state: the kernel set authorized=1
                 # before the step that failed, so the device is switched on yet
                 # unconfigured while the daemon still records it as blocked.
-                explanation += await self._roll_back_failed_allow(device_id)
+                explanation += await self._roll_back_failed_allow(device_id, flags)
             if permanent:
                 # The daemon upserts the rule before it touches sysfs, so the
                 # durable half landed even though the live half did not.
                 explanation += DEVICE_BRING_UP_RULE_SAVED
             raise _DeviceBringUpError(e, summary, explanation) from e
 
-    async def _roll_back_failed_allow(self, device_id: int) -> str:
+    async def _roll_back_failed_allow(self, device_id: int, flags: MessageFlag) -> str:
         """Switch a device whose Allow failed at bring-up back off; return the
         sentence that tells the user where that leaves them.
 
@@ -424,7 +429,7 @@ class _DBusThread(AsyncWorkerThread):
         only: a permanent rule the daemon already stored is left alone.
         """
         try:
-            await self._devices_iface.call_apply_device_policy(device_id, int(DeviceTarget.BLOCK), False)
+            await self._devices_iface.call_apply_device_policy(device_id, int(DeviceTarget.BLOCK), False, flags=flags)
         except DBusError as e:
             log.error("Could not switch device %d back off after its failed Allow: %s", device_id, e)
             return DEVICE_BRING_UP_WARNING
@@ -443,6 +448,7 @@ class _DBusThread(AsyncWorkerThread):
 
     async def _apply_policy(self, device_id: int, target: DeviceTarget, persistence: Persistence,
                             device_rule: str | None = None) -> None:
+        flags = MessageFlag.NONE if persistence is Persistence.UNCHANGED else _MAY_PROMPT
         try:
             if persistence is Persistence.ALWAYS and target is DeviceTarget.REJECT:
                 # Ghost guard.  A permanent `reject` fires remove=1 on every
@@ -477,11 +483,11 @@ class _DBusThread(AsyncWorkerThread):
                     # for -- just not one assembled from a suspect rule.
                     log.warning("Refusing to persist the device-reported rule for device %d: %s; "
                                 "falling back to the daemon's upsert", device_id, problem)
-                    await self._apply_live(device_id, target, True)
+                    await self._apply_live(device_id, target, True, flags)
                     return
 
                 try:
-                    await self._apply_live(device_id, target, False)
+                    await self._apply_live(device_id, target, False, flags)
                 except _DeviceBringUpError as e:
                     # The live half failed first, so the durable half never ran.
                     e.explanation += DEVICE_BRING_UP_RULE_NOT_SAVED
@@ -541,7 +547,7 @@ class _DBusThread(AsyncWorkerThread):
                     self.permanent_clear_failed.emit(device_id, target.name.lower(), str(e), False)
                     raise
                 try:
-                    await self._apply_live(device_id, target, False)
+                    await self._apply_live(device_id, target, False, flags)
                 except DBusError as e:
                     # A sysfs bring-up failure is the device itself refusing to
                     # come up, not a refusal of the user's decision, and it needs
@@ -565,7 +571,7 @@ class _DBusThread(AsyncWorkerThread):
                 # to False here would silently turn a permanent decision into a
                 # temporary one.  UNCHANGED/ONCE are live-only.
                 daemon_permanent = persistence is Persistence.ALWAYS
-                rule_id = await self._apply_live(device_id, target, daemon_permanent)
+                rule_id = await self._apply_live(device_id, target, daemon_permanent, flags)
                 log.info("Applied %s to device %d (%s) → rule %d",
                          target.name, device_id, persistence.name, rule_id)
         except DBusError as e:
@@ -708,7 +714,7 @@ class _DBusThread(AsyncWorkerThread):
         removed: list[tuple[int, str]] = []
         for rule_id, text in own:
             try:
-                await self._policy_iface.call_remove_rule(rule_id)
+                await self._policy_iface.call_remove_rule(rule_id, flags=_MAY_PROMPT)
             except DBusError as e:
                 # Report what the loop already did, not just that it stopped.
                 # Reporting a mid-loop failure as a total one told the user
@@ -791,9 +797,9 @@ class _DBusThread(AsyncWorkerThread):
             # Every exact-identity rule is device-owned, just as in Once. A
             # retained duplicate allow could otherwise shadow the new block.
             for previous in own:
-                await self._policy_iface.call_remove_rule(previous[0])
+                await self._policy_iface.call_remove_rule(previous[0], flags=_MAY_PROMPT)
                 removed.append(previous)
-            rule_id = await self._policy_iface.call_append_rule(rule, parent_id, False)
+            rule_id = await self._policy_iface.call_append_rule(rule, parent_id, False, flags=_MAY_PROMPT)
         except DBusError:
             for previous in removed:
                 await self._restore_permanent_rule(device_id, previous)
@@ -814,7 +820,7 @@ class _DBusThread(AsyncWorkerThread):
         """
         rule_id, text = previous
         try:
-            await self._policy_iface.call_append_rule(text, _APPEND_RULE_AT_END, False)
+            await self._policy_iface.call_append_rule(text, _APPEND_RULE_AT_END, False, flags=_MAY_PROMPT)
             log.warning("Restored permanent rule %d for device %d after the replacement failed",
                         rule_id, device_id)
         except DBusError as e:
@@ -840,7 +846,7 @@ class _DBusThread(AsyncWorkerThread):
 
     async def _remove_rule(self, rule_id: int) -> None:
         try:
-            await self._policy_iface.call_remove_rule(rule_id)
+            await self._policy_iface.call_remove_rule(rule_id, flags=_MAY_PROMPT)
             log.info("Removed rule %d", rule_id)
             self.remove_rule_result.emit(True)
         except DBusError as e:

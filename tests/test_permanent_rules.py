@@ -20,9 +20,10 @@ import logging
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from dbus_fast import DBusError, ErrorType, MessageFlag
 from PyQt6.QtCore import QObject, pyqtSignal
 
-from usbguard_gui.dbus_client import _APPEND_RULE_AT_END, _DBusThread, _retarget_device_rule
+from usbguard_gui.dbus_client import _APPEND_RULE_AT_END, _MAY_PROMPT, _DBusThread, _retarget_device_rule
 from usbguard_gui.device import Device, DeviceTarget, Persistence, rule_identity
 
 # The two same-hash hub instances seen on the KVM switch; they differ only in
@@ -71,6 +72,60 @@ class TestRetargetDeviceRule:
         assert _retarget_device_rule("  block id 1234:5678", DeviceTarget.ALLOW) == "allow id 1234:5678"
 
 
+class TestWhoMayBeAskedForAPassword:
+    """USBGuard lets polkit show a password prompt only for a message with this flag.
+
+    Without it everybody whom the polkit rules do not let through is refused, and
+    sees nothing.
+    """
+
+    @pytest.mark.parametrize("persistence", [Persistence.ONCE, Persistence.ALWAYS])
+    def test_every_change_after_a_click_may_prompt(self, persistence):
+        policy = _FakePolicy([(7, HUB_A)])
+        thread = _stub_thread(policy)
+
+        _run(thread._do_apply_policy(54, DeviceTarget.BLOCK, persistence, HUB_A))
+
+        live = [call.kwargs["flags"] for call in thread._devices_iface.call_apply_device_policy.await_args_list]
+        assert live == [_MAY_PROMPT]
+        assert len(policy.write_flags) == (1 if persistence is Persistence.ONCE else 2)
+        assert set(policy.write_flags) == {_MAY_PROMPT}
+
+    def test_a_rule_for_an_absent_device_may_prompt(self):
+        policy = _FakePolicy()
+        _run(_stub_thread(policy)._do_persist_only(54, DeviceTarget.ALLOW, BLOCKED_HUB))
+        assert policy.write_flags == [_MAY_PROMPT]
+
+    def test_removing_a_rule_may_prompt(self):
+        policy = _FakePolicy([(7, HUB_A)])
+        _run(_stub_thread(policy)._do_remove_rule(7))
+        assert policy.write_flags == [_MAY_PROMPT]
+
+    def test_putting_a_rule_back_may_prompt(self):
+        policy = _FakePolicy()
+        _run(_stub_thread(policy)._restore_permanent_rule(54, (7, HUB_A)))
+        assert policy.write_flags == [_MAY_PROMPT]
+
+    @pytest.mark.parametrize(("persistence", "flags"), [(Persistence.ALWAYS, _MAY_PROMPT),
+                                                        (Persistence.UNCHANGED, MessageFlag.NONE)])
+    def test_switching_a_failed_device_back_off_follows_the_allow(self, persistence, flags):
+        thread = _stub_thread()
+        thread._devices_iface.call_apply_device_policy.side_effect = [DBusError(ErrorType.FAILED, BRING_UP_EPROTO), 7]
+
+        _run(thread._do_apply_policy(54, DeviceTarget.ALLOW, persistence, BLOCKED_HUB))
+
+        calls = thread._devices_iface.call_apply_device_policy.await_args_list
+        assert [(call.args[1], call.kwargs["flags"]) for call in calls] == [(0, flags), (1, flags)]
+
+    def test_what_the_app_does_by_itself_never_prompts(self):
+        """Behind the lock nobody could answer, and the call would wait for it."""
+        thread = _stub_thread()
+
+        _run(thread._do_apply_policy(54, DeviceTarget.ALLOW, Persistence.UNCHANGED))
+
+        thread._devices_iface.call_apply_device_policy.assert_awaited_once_with(54, 0, False, flags=MessageFlag.NONE)
+
+
 class TestPermanentAllowAppendsRule:
     """A permanent decision must append, never let USBGuard upsert."""
 
@@ -91,11 +146,11 @@ class TestPermanentAllowAppendsRule:
 
         # The live device is authorized without a permanent upsert...
         thread._devices_iface.call_apply_device_policy.assert_awaited_once_with(
-            54, int(DeviceTarget.ALLOW), False
+            54, int(DeviceTarget.ALLOW), False, flags=_MAY_PROMPT
         )
         # ...and the durable rule is appended verbatim, at the end, non-temporary.
         thread._policy_iface.call_append_rule.assert_awaited_once_with(
-            HUB_A, _APPEND_RULE_AT_END, False
+            HUB_A, _APPEND_RULE_AT_END, False, flags=_MAY_PROMPT
         )
 
     def test_appended_rule_keeps_the_topology(self):
@@ -126,7 +181,7 @@ class TestPermanentAllowAppendsRule:
         _run(thread._do_apply_policy(54, DeviceTarget.ALLOW, Persistence.UNCHANGED, BLOCKED_HUB))
 
         thread._devices_iface.call_apply_device_policy.assert_awaited_once_with(
-            54, int(DeviceTarget.ALLOW), False
+            54, int(DeviceTarget.ALLOW), False, flags=MessageFlag.NONE
         )
         thread._policy_iface.call_append_rule.assert_not_awaited()
 
@@ -138,7 +193,7 @@ class TestPermanentAllowAppendsRule:
         _run(thread._do_apply_policy(54, DeviceTarget.ALLOW, Persistence.ALWAYS, None))
 
         thread._devices_iface.call_apply_device_policy.assert_awaited_once_with(
-            54, int(DeviceTarget.ALLOW), True
+            54, int(DeviceTarget.ALLOW), True, flags=_MAY_PROMPT
         )
         thread._policy_iface.call_append_rule.assert_not_awaited()
 
@@ -161,21 +216,24 @@ class _FakePolicy:
     def __init__(self, rules=None):
         self.rules = list(rules or [])
         self.calls = []
+        self.write_flags = []
         self._next_id = max((rule_id for rule_id, _ in self.rules), default=0) + 1
 
     async def call_list_rules(self, label):
         self.calls.append(("list", label))
         return list(self.rules)
 
-    async def call_append_rule(self, rule, parent_id, temporary):
+    async def call_append_rule(self, rule, parent_id, temporary, *, flags=MessageFlag.NONE):
         self.calls.append(("append", rule, parent_id, temporary))
+        self.write_flags.append(flags)
         rule_id = self._next_id
         self._next_id += 1
         self.rules.append((rule_id, rule))
         return rule_id
 
-    async def call_remove_rule(self, rule_id):
+    async def call_remove_rule(self, rule_id, *, flags=MessageFlag.NONE):
         self.calls.append(("remove", rule_id))
+        self.write_flags.append(flags)
         self.rules = [(i, r) for i, r in self.rules if i != rule_id]
 
     def kinds(self):
@@ -270,7 +328,7 @@ class TestPermanentRuleDeduplication:
         _run(thread._do_apply_policy(54, DeviceTarget.BLOCK, Persistence.ALWAYS, HUB_A))
 
         thread._devices_iface.call_apply_device_policy.assert_awaited_once_with(
-            54, int(DeviceTarget.BLOCK), False
+            54, int(DeviceTarget.BLOCK), False, flags=_MAY_PROMPT
         )
 
     def test_sibling_topology_is_not_a_duplicate(self):
@@ -380,7 +438,7 @@ class TestDuplicateRuleReplacement:
         policy = _FakePolicy([(7, HUB_A), (8, HUB_A)])
         remove = policy.call_remove_rule
 
-        async def fail_second(rule_id):
+        async def fail_second(rule_id, **_flags):
             if rule_id == 8:
                 raise DBusError("org.freedesktop.DBus.Error.AccessDenied", "Removal denied")
             await remove(rule_id)
@@ -403,7 +461,7 @@ class TestDuplicateRuleReplacement:
         policy = _FakePolicy([(7, HUB_A), (8, stale)])
         append = policy.call_append_rule
 
-        async def fail_replacement(rule, parent_id, temporary):
+        async def fail_replacement(rule, parent_id, temporary, **_flags):
             if rule.startswith("block "):
                 raise DBusError("org.freedesktop.DBus.Error.AccessDenied", "Append denied")
             return await append(rule, parent_id, temporary)
@@ -443,8 +501,8 @@ class TestConcurrentPolicyDecisions:
                         await self.first_append.wait()
                     return snapshot
 
-                async def call_append_rule(self, rule, parent_id, temporary):
-                    rule_id = await super().call_append_rule(rule, parent_id, temporary)
+                async def call_append_rule(self, rule, parent_id, temporary, **flags):
+                    rule_id = await super().call_append_rule(rule, parent_id, temporary, **flags)
                     self.first_append.set()
                     return rule_id
 
@@ -473,7 +531,7 @@ class TestConcurrentPolicyDecisions:
             policy = _FakePolicy()
             append = policy.call_append_rule
 
-            async def deny_allow(rule, parent_id, temporary):
+            async def deny_allow(rule, parent_id, temporary, **_flags):
                 if rule.startswith("allow "):
                     raise DBusError("org.freedesktop.DBus.Error.AccessDenied", "Write denied")
                 return await append(rule, parent_id, temporary)
@@ -525,7 +583,7 @@ class TestConcurrentPolicyDecisions:
             release = asyncio.Event()
             remove = policy.call_remove_rule
 
-            async def paused_remove(rule_id):
+            async def paused_remove(rule_id, **_flags):
                 if rule_id == 7:
                     entered.set()
                     await release.wait()
@@ -563,7 +621,8 @@ class TestConcurrentPolicyDecisions:
             try:
                 await asyncio.wait_for(thread._do_apply_policy(55, DeviceTarget.ALLOW,
                                                                Persistence.UNCHANGED), timeout=2)
-                thread._devices_iface.call_apply_device_policy.assert_called_once_with(55, 0, False)
+                thread._devices_iface.call_apply_device_policy.assert_called_once_with(
+                    55, 0, False, flags=MessageFlag.NONE)
             finally:
                 release.set()
                 await durable
@@ -592,7 +651,7 @@ class TestOnceClearsThePermanentRule:
         assert ("remove", 7) in policy.calls
         assert "append" not in policy.kinds()
         thread._devices_iface.call_apply_device_policy.assert_called_once_with(
-            54, int(DeviceTarget.ALLOW), False)
+            54, int(DeviceTarget.ALLOW), False, flags=_MAY_PROMPT)
 
     def test_block_once_removes_the_same_rule_allow_once_would(self):
         """The identity carries no target verb, so the clear is verb-agnostic.
@@ -620,7 +679,7 @@ class TestOnceClearsThePermanentRule:
         # 'list' is the ruleset read; what matters is that nothing mutated it.
         assert [k for k in policy.kinds() if k != "list"] == []
         thread._devices_iface.call_apply_device_policy.assert_called_once_with(
-            54, int(DeviceTarget.ALLOW), False)
+            54, int(DeviceTarget.ALLOW), False, flags=_MAY_PROMPT)
 
     def test_once_never_touches_a_rule_that_names_no_device(self):
         """Hand-written class policy is not ours to remove.
@@ -886,7 +945,7 @@ class TestPermanentWriteFailure:
         _run(thread._do_apply_policy(54, DeviceTarget.ALLOW, Persistence.ALWAYS, BLOCKED_HUB))
 
         thread._devices_iface.call_apply_device_policy.assert_awaited_once_with(
-            54, int(DeviceTarget.ALLOW), False
+            54, int(DeviceTarget.ALLOW), False, flags=_MAY_PROMPT
         )
 
     def test_a_failed_replacement_puts_the_removed_rule_back(self, caplog):
@@ -896,7 +955,7 @@ class TestPermanentWriteFailure:
         original_append = policy.call_append_rule
         attempts = {"n": 0}
 
-        async def flaky_append(rule, parent_id, temporary):
+        async def flaky_append(rule, parent_id, temporary, **_flags):
             attempts["n"] += 1
             if attempts["n"] == 1:
                 raise self._deny()
@@ -976,7 +1035,7 @@ class TestUntrustedRuleIsNotPersisted:
         _run(thread._do_apply_policy(54, DeviceTarget.ALLOW, Persistence.ALWAYS, self.CRAFTED))
 
         thread._devices_iface.call_apply_device_policy.assert_awaited_once_with(
-            54, int(DeviceTarget.ALLOW), True
+            54, int(DeviceTarget.ALLOW), True, flags=_MAY_PROMPT
         )
 
     def test_a_refused_rule_does_not_reach_the_durable_ruleset(self):
@@ -996,7 +1055,7 @@ class TestUntrustedRuleIsNotPersisted:
 
         assert "append" not in policy.kinds()
         thread._devices_iface.call_apply_device_policy.assert_awaited_once_with(
-            54, int(DeviceTarget.ALLOW), True
+            54, int(DeviceTarget.ALLOW), True, flags=_MAY_PROMPT
         )
 
     def test_a_wellformed_rule_is_still_persisted(self):
@@ -1010,7 +1069,7 @@ class TestUntrustedRuleIsNotPersisted:
             ("append", HUB_A, _APPEND_RULE_AT_END, False)
         ]
         thread._devices_iface.call_apply_device_policy.assert_awaited_once_with(
-            54, int(DeviceTarget.ALLOW), False
+            54, int(DeviceTarget.ALLOW), False, flags=_MAY_PROMPT
         )
 
 
@@ -1066,7 +1125,7 @@ class TestFailedClearIsReported:
         policy = _FakePolicy([(7, HUB_A)])
         thread = _stub_thread(policy)
 
-        async def deny(_rule_id):
+        async def deny(_rule_id, **_flags):
             raise DBusError(ErrorType.FAILED, "Not authorized to remove rules")
 
         policy.call_remove_rule = deny
@@ -1576,7 +1635,7 @@ class TestAPartialClearSaysSo:
         real_remove = policy.call_remove_rule
         attempts: list[int] = []
 
-        async def flaky(rule_id):
+        async def flaky(rule_id, **_flags):
             attempts.append(rule_id)
             if len(attempts) > fail_after:
                 raise DBusError(ErrorType.FAILED, "transient failure")

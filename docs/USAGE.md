@@ -158,6 +158,8 @@ itself cannot see):
 - If it might be your only keyboard (the same kernel input check), it is temporarily
   allowed as soon as the lock is confirmed, so you can use it to unlock — and at unlock it
   stays allowed as above, because it carried the password.
+  This needs the right to act without a password (`docs/INSTALL.md` → *Choose a polkit policy*).
+  Without it the keyboard stays blocked and you are prompted for it at unlock.
 - If another keyboard exists — yours, the laptop's internal one, a Bluetooth one — it is
   **not** allowed behind the lock. It stays blocked, and you are prompted for it at unlock
   together with everything else that connected during your absence.
