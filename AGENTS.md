@@ -224,6 +224,7 @@ tests/
     test_async_api.py       # Async signal-based API, locker registry
     test_screensaver_integration.py  # real D-Bus lockers on a private session bus
     test_settings.py        # SettingsProtocol conformance
+    test_signal_connections.py # no lambdas on signals that outlive the receiver
     test_permanent_rules.py # rules.conf write paths
     test_release.py         # Release scripts
 ```
