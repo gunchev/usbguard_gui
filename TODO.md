@@ -176,8 +176,10 @@ Open findings of `docs/REVIEW-2026-11-15.md`; the details and the suggested fixe
       `usbguard_gui-policy-strict` (wheel-only), mutual Conflicts, docs/INSTALL.md trade-off section, both rules kept in `rpm/`
       for non-RPM installs. No-policy mode = admin password per action (fail-closed, documented).
       **Done 2027-01-02.** An upgrade gets the open policy, so nothing changes for existing users.
-- [ ] Catch-all policy detection: bare `allow`/`reject` rule in the ruleset → persistent tray-tooltip warning +
+- [x] Catch-all policy detection: bare `allow`/`reject` rule in the ruleset → persistent tray-tooltip warning +
       one notification per session + "dead" tray icon variant (second SVG in RPM/theme + dev-mode fallback).
+      **Done 2027-01-02.** Only the first rule without conditions counts, so an `allow` behind a bare `block`
+      is no reason to warn.
 - [ ] Test on LXQT (and XFCE if that machine is reachable), and the confirmed lock (finding 3) on
       GNOME too: plug in a keyboard while the screen is blank but not locked, and while it waits for
       a delayed lock. The screen must ask for the password before the keyboard works.

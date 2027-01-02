@@ -10,6 +10,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 from conftest import IR_RULE, KEYBOARD_RULE
 from fakes import _FakeSettings
+from PyQt6.QtGui import QIcon
 from PyQt6.QtWidgets import QSystemTrayIcon
 
 from usbguard_gui.app import PROMPT_COOLDOWN_SEC, USBGuardTrayApp
@@ -904,3 +905,73 @@ class TestPartialClearIsAnnouncedDifferently:
 
         assert show.called
         assert "partly changed" in show.call_args[0][0]
+
+
+class TestCatchAllRule:
+    """A rule without conditions decides for every unknown device, so the app is never asked."""
+
+    OWN = (1, 'allow id 1234:5678 serial "" name "Mouse" hash "h" parent-hash "p" via-port "1-1"')
+
+    @pytest.fixture()
+    def show(self, tray_app, mocker):
+        return mocker.patch.object(tray_app._tray, "showMessage")
+
+    @staticmethod
+    def _picture(tray_app):
+        return tray_app._tray.icon().pixmap(48, 48).toImage()
+
+    @pytest.mark.parametrize(("target", "says"), [("allow", "is allowed"), ("reject", "is removed")])
+    def test_it_is_shown_until_the_rule_is_gone(self, tray_app, fake_client, show, target, says) -> None:
+        normal = self._picture(tray_app)
+        fake_client.connection_changed.emit(True)
+
+        fake_client.list_rules_result.emit([self.OWN, (2, target)])
+
+        assert "connected" in tray_app._tray.toolTip()
+        assert says in tray_app._tray.toolTip()
+        assert self._picture(tray_app) != normal
+        assert says in show.call_args.args[1]
+
+        fake_client.list_rules_result.emit([self.OWN])
+
+        assert tray_app._tray.toolTip() == "USBGuard GUI — connected"
+        assert self._picture(tray_app) == normal
+
+    def test_it_is_announced_once(self, tray_app, fake_client, show) -> None:
+        for _ in range(2):
+            fake_client.list_rules_result.emit([(1, "allow")])
+            fake_client.list_rules_result.emit([])
+
+        show.assert_called_once()
+
+    def test_it_outlives_a_lost_connection_and_a_failed_read(self, tray_app, fake_client, show) -> None:
+        fake_client.list_rules_result.emit([(1, "allow")])
+
+        fake_client.connection_changed.emit(False)
+        fake_client.list_rules_result.emit(None)
+
+        assert "disconnected" in tray_app._tray.toolTip()
+        assert "is allowed" in tray_app._tray.toolTip()
+
+    @pytest.mark.parametrize("rules", [
+        [OWN], [], [(1, "block")], [(1, "block"), (2, "allow")], [(1, "allow with-interface 08:*:*")],
+        [(1, 'allow "')],
+    ], ids=["device rule", "no rules", "block", "behind a block", "a class of devices", "unreadable"])
+    def test_other_rules_are_no_reason_to_warn(self, tray_app, fake_client, show, rules) -> None:
+        fake_client.connection_changed.emit(True)
+
+        fake_client.list_rules_result.emit(rules)
+
+        assert tray_app._tray.toolTip() == "USBGuard GUI — connected"
+        show.assert_not_called()
+
+
+def test_both_icons_exist_and_differ(qapp) -> None:
+    """The RPM installs them; from the source tree the app reads the files."""
+    from usbguard_gui.app import _DEV_ICONS
+
+    images = [QIcon(str(_DEV_ICONS / f"{name}.svg")).pixmap(48, 48).toImage()
+              for name in ("usbguard_gui", "usbguard_gui_unprotected")]
+
+    assert all(not image.isNull() for image in images)
+    assert images[0] != images[1]
