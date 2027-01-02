@@ -69,7 +69,7 @@ only *live* inputs for free.
 | Insert while unlocked, might be the only input | Notice, 5 s, screen locks, allow behind the lock; armed at insert. |
 | Insert while locked | Auto-allowed only if it might be the only live keyboard (kernel input check, §3.4); otherwise deferred and prompted at unlock. Enumeration failure: arm anyway (anti-lockout outranks verification), mark the cycle unverified. |
 | At unlock | Block armed devices **first**, then: exempt if the device owns the only live keyboard, no baseline keyboard vanished, and the cycle is verified; otherwise the persistent warning. |
-| Quarantine warning | Persistent window, no timeout, no Escape, no default Allow; Keep Once (default) / Keep Always / Block Always; buttons disabled until the block is confirmed; plain text for every device-supplied string; replug recovery, only with no other live input, with a port-change notice. |
+| Quarantine warning | Persistent window, no timeout, no Escape, no default Allow; Keep Once (default) / Keep Always / Block Always; buttons disabled until the block is confirmed; plain text for every device-supplied string; replug recovery, only with no other live input and no permanent block rule, with a port-change notice. |
 | Block durability | Rule match: the flow consults the ruleset in rule order before running; a matching permanent block rule suppresses it — the device prompts instead, never silently. Requires the last-known-ruleset behaviour on failed reads (finding 10). |
 | Manual allows | Not lock-gated (finding 7). The invariant is: *no automatic and no held allow of a HID device outside a working lock; a deliberate click is never lock-gated.* |
 | Replug match key | Port-agnostic `(id, serial, hash)`; a tray notice when the returning port differs from the stored one. |
@@ -116,7 +116,7 @@ the last number, name, id, port, parent hash and an `unplugged` flag.
 |---|---|---|---|
 | **Armed** | An auto-allow behind the lock: insert-while-locked (only-keyboard case), the lock-flow allow, or the snapshot safety net | Allowed while the screen is locked | Unlock → **Quarantined** or **exempt**; REMOVE before unlock → drop the entry |
 | **Quarantined** | Unlock, after the block is confirmed, device still present, exemption not applicable | Blocked (`BLOCK/UNCHANGED`) | REMOVE → **Quarantined-absent**; Block click (Always only) → **Resolved (blocked)**; Keep click (Once/Always) → **Resolved (kept)** |
-| **Quarantined-absent** | REMOVE after quarantine | Gone; entry survives | INSERT same identity while unlocked, no other live input → **Replugged** (allowed, bypassing the five-second lock flow); the same with another live input → back to **Quarantined**, still blocked, the warning now targets the returned instance; tray notice if the port differs in both cases; INSERT while locked → normal flow, entry stays; Block click → resolved |
+| **Quarantined-absent** | REMOVE after quarantine | Gone; entry survives | INSERT same identity while unlocked, no other live input → **Replugged** (allowed, bypassing the five-second lock flow); the same with another live input or a permanent block rule → back to **Quarantined**, still blocked, the warning now targets the returned instance; tray notice if the port differs in both cases; INSERT while locked → normal flow, entry stays; Block click → resolved |
 | **Resolved (blocked)** | Block click — always Block Always | Permanent block rule; from Quarantined-absent it is synthesized from the stored identity (no live device number — the durable-write path, not `apply_device_policy`) | — |
 | **Resolved (kept)** | Keep click | Once: `ALLOW/UNCHANGED`, leaves no trace. Always: a permanent allow rule | Once: a later auto-allow → **Armed** again. Always: future insertions arrive already allowed and never arm |
 
@@ -157,7 +157,8 @@ durable across restarts and enforced by the daemon even with the app dead.
 A failed rules read keeps the last-known ruleset instead of reporting empty (finding 10):
 the ruleset is load-bearing security state, and an empty-on-failure read would silently
 erase every suppression. "Rules unknown" — before the first ruleset arrives — means no
-suppression; arm + quarantine catches it.
+suppression; arm + quarantine catches it. The replug recovery makes the same choice, and
+nothing catches it there: refusing could lock out an owner who has no other input.
 
 ### 3.6 Manual allows (finding 7)
 
@@ -236,9 +237,10 @@ The enumeration trusts the kernel; the kernel trusts only the bus topology.
    Keep Always (permanent rule; ends dock/KVM re-warn cycles for good), Block Always
    (permanent block; from Quarantined-absent the rule is synthesized from stored identity).
    Buttons stay disabled until the block is confirmed. If the device is the only input at
-   all, unplug and replug — same port or another — and it works; the window says so. With
-   another live input the replug is not an answer: only a click on Keep is. An input that is
-   live but unusable (a wireless receiver whose keyboard is dead) has to be unplugged first.
+   all, unplug and replug — same port or another — and it works, unless a permanent rule
+   blocks it; the window says so. With another live input the replug is not an answer: only
+   a click on Keep is. An input that is live but unusable (a wireless receiver whose keyboard
+   is dead) has to be unplugged first.
 8. **Permanently blocked keyboard replugged.** The rule match suppresses the flow; it
    prompts like any other device. A recorded Block is never silently overridden behind a
    lock.

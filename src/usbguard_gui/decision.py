@@ -488,8 +488,9 @@ class DecisionEngine(QObject):
         A device can fake a replug by disconnecting itself, so with another
         live input the return proves nothing: the device stays blocked and its
         warning follows it.  Without one the replug is the owner's only way to
-        answer.  While the screen is locked it is never confirmation: the
-        normal flow runs and the entry stays for the next unlock.
+        answer, unless they already answered with a permanent block.  While the
+        screen is locked it is never confirmation: the normal flow runs and the
+        entry stays for the next unlock.
         """
         key = quarantine_key(device)
         entry = self._quarantined.get(key)
@@ -508,9 +509,10 @@ class DecisionEngine(QObject):
             )
         # A device the policy already allows needs no answer: fall through and
         # close the warning, which would otherwise claim it is disabled.
-        if target != int(DeviceTarget.ALLOW) and self._has_other_live_input(device):
-            log.info("Quarantined HID device %s returned as id %d with another live input -- "
-                     "it stays blocked until the owner decides", key, device.number)
+        if target != int(DeviceTarget.ALLOW) and (self._hid_flow_suppressed_by_rule(device)
+                                                  or self._has_other_live_input(device)):
+            log.info("Quarantined HID device %s returned as id %d -- it stays blocked until the "
+                     "owner decides", key, device.number)
             entry.number = device.number
             entry.port = device.via_port
             entry.parent_hash = device.parent_hash
