@@ -39,9 +39,9 @@ Features:
 - Desktop notifications for device events
 - HID security: locks the screen when a new keyboard is plugged in after a
   short delay (5 seconds), provided the screen was unlocked at insertion time.
-  HID devices inserted while the screen is already locked are allowed temporarily
-  so you can use them to unlock the machine. Special HID treatment can be disabled
-  via the tray right-click menu.
+  If the new keyboard may be the only one, it is allowed temporarily behind the
+  confirmed lock, so you can use it to unlock the machine. Special HID treatment
+  can be disabled via the tray right-click menu.
 - Screensaver-aware: defers prompts while the screen is locked and shows a
   summary notification on unlock listing all devices that connected during absence
 - Auto-reconnects to the USBGuard daemon

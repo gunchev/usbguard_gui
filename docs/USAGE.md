@@ -132,8 +132,6 @@ device such as HID + Mass Storage — is handled specially to defend against "Ba
 keystroke-injection attacks. The full design — use cases, corner cases and the threat model —
 is in `docs/HID-QUARANTINE.md`; this is the behaviour you see.
 
-**Implementation status:** implemented on the `hid-quarantine` branch (2026-12-08).
-
 **You are at the machine** (another working input exists — an internal keyboard or touchpad
 counts; the app reads the kernel's own device list to know, including devices USBGuard
 itself cannot see):
@@ -194,14 +192,16 @@ blank or in such a grace period, **the screen locks and you need the password**.
 desktop does not confirm the lock, the device stays blocked and you are prompted at unlock.
 
 KDE Plasma can be set up to never ask for a password (`RequirePassword=false` in
-`kscreenlockerrc`), and the app cannot see that. In that case disable the special HID
-treatment as described below.
+`kscreenlockerrc`), or to ignore requests for a lock (`action/lock_screen=false` in
+`kdeglobals`), which leaves the seconds after an idle lock open. The app cannot see either.
+In these cases disable the special HID treatment as described below.
 
 **A permanently blocked device never gets the automatic flow** — it is prompted like any
 other device, so a Block you recorded is never silently overridden behind a lock.
 
 **A permanent allow covers the port that its rule names.** The same keyboard on another port is
-handled like a new one, because a device can copy another one's identity but not its port.
+handled like a new one, because a device can copy another one's identity but not its port. The
+app's own rules always name the port. A rule without one covers every port.
 
 **What the app cannot stop** (documented, not hidden): a device already allowed before the
 lock; a burst of keystrokes in the moment between your unlock and the app's block landing
@@ -253,8 +253,8 @@ lock rather than pretending:
   lock state, and an earlier locked state cannot automatically authorize a device during
   the restart. After a failed lock request the app asks the locker again every 5 seconds. If
   the screen did lock, only late, the new keyboard works as usual; if it did not, the keyboard
-  gets the ordinary prompt. The same check follows a lock request that succeeded but did not
-  lock the screen, for example when an administrator has forbidden locking in KDE Plasma.
+  gets the ordinary prompt. The same check follows a request to lock an unlocked screen that
+  succeeded without an effect, for example when KDE Plasma is set to ignore it.
 - **A logind idle/block inhibitor is held** (a `dnf`/`rpm` transaction, a *"Prevent screen
   lock"* toggle, `systemd-inhibit --what=idle`, …). The auto-allow-then-lock flow is
   skipped and the HID device falls through to the normal prompt path, where it is **not**

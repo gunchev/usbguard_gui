@@ -73,8 +73,9 @@ instead of on the next call that happens to fail.
 ### Screen-locker registry
 
 `_SCREENSAVER_SERVICES` is a fixed, ordered tuple of `_ScreensaverService`
-entries: bus name, object path, interface, introspection XML, and whether
-`Lock()` takes the away-message argument.  It covers the freedesktop service,
+entries: bus name, object path, interface, introspection XML, whether
+`Lock()` takes the away-message argument, and whether the desktop sets logind's
+`LockedHint` for a real lock.  It covers the freedesktop service,
 GNOME Shell, Cinnamon, older MATE and xfce4-screensaver.  The freedesktop entry
 comes first, so desktops that provide it keep using it even when another
 desktop's locker happens to be installed.
@@ -84,7 +85,7 @@ probed with a real `GetActive` call bounded by `_PROBE_TIMEOUT` (2 s): proxy
 services such as `gsd-screensaver-proxy` and `csd-screensaver-proxy` own
 `org.freedesktop.ScreenSaver` but answer `NotSupported`, so the probe skips
 them and reaches the native locker.  The first service that answers keeps its
-`ActiveChanged` subscription — failed candidates are unsubscribed — and its bus
+`ActiveChanged` subscription — failed candidates never get one — and its bus
 name is the one watched through `NameOwnerChanged`.  `Lock()` is bounded by
 `_CALL_TIMEOUT` (5 s) because dbus-fast has no per-call timeout: a service that
 stops answering must not wedge the worker.  After a failed call the worker asks
@@ -238,7 +239,7 @@ without a handler retain the client-only API used by their isolated tests.
 | Signal              | Parameters | Emitted by                                        |
 |---------------------|------------|---------------------------------------------------|
 | `connection_changed`| `bool`     | screen-locker service reachability (connect / loss / re-appearance via NameOwnerChanged) |
-| `active_changed`    | `bool`     | the chosen locker's ActiveChanged D-Bus signal    |
+| `active_changed`    | `bool`     | the chosen locker's ActiveChanged D-Bus signal, or its answer to `GetActive`; always after `connection_changed(True)` |
 | `lock_confirmed`    | `bool`     | the answer to `confirm_lock()`: does the unlock need a password |
 | `inhibit_changed`   | `bool`     | logind ListInhibitors poll (idle-block mode)      |
 
