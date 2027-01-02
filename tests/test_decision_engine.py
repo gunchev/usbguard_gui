@@ -1780,6 +1780,43 @@ class TestLockedHidAllowsAreRevokedAtUnlock:
         dialog.close()
 
 
+class TestQuarantineWarningMatchesTheDevice:
+    """An open warning must describe, and act on, the device it was opened for.
+
+    It can outlive the device's presence, its daemon number and the daemon
+    itself, so each of those changes has to reach it.
+    """
+
+    @pytest.fixture()
+    def device(self, tray_app, fake_client, fake_screensaver) -> Device:
+        """A device (number 1, port 1-1) with an open warning, screen unlocked."""
+        device = _make_hid_device(1)
+        fake_screensaver._active = True
+        self._event(fake_client, 1, PresenceEvent.INSERT, device.raw_rule)
+        fake_screensaver._active = False
+        fake_screensaver.active_changed.emit(False)
+        fake_client.list_devices_correlated.emit(fake_client.fetch_devices_calls[-1],
+                                                 [Device.from_dbus(1, device.raw_rule)])
+        assert quarantine_key(device) in tray_app._quarantine_dialogs
+        fake_client.apply_policy_calls.clear()
+        return device
+
+    @staticmethod
+    def _event(fake_client, number: int, event: PresenceEvent, rule: str) -> None:
+        fake_client.device_presence_changed.emit(number, int(event), int(DeviceTarget.BLOCK), rule, {})
+
+    # --- a recorded block -----------------------------------------------
+
+    def test_a_block_rule_outranks_the_replug_recovery(self, tray_app, fake_client, device) -> None:
+        fake_client.list_rules_result.emit([(5, device.raw_rule)])
+        self._event(fake_client, 1, PresenceEvent.REMOVE, device.raw_rule)
+
+        self._event(fake_client, 2, PresenceEvent.INSERT, device.raw_rule)
+
+        assert fake_client.apply_policy_calls == []
+        assert tray_app._quarantine_dialogs[quarantine_key(device)]._btn_keep_once.isEnabled()
+
+
 class TestAutomaticAllowsNeverClearPersistence:
     """Slice 5 -- the three non-user allow paths must never delete a standing rule.
 
