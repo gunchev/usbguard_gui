@@ -975,13 +975,14 @@ class DecisionEngine(QObject):
 
         `has_hid_interface()` catches composite devices (HID + MSC) too — any
         HID interface can send keystrokes.  The flow is off when the user
-        disabled it, and skipped when locking is inhibited or unavailable,
-        because a deferred lock that never fires would auto-allow a keyboard
-        with no password prompt to gate it.
+        disabled it, and skipped when locking is unavailable, or inhibited while
+        the screen is still unlocked: a deferred lock that never fires would
+        auto-allow a keyboard with no password prompt to gate it.  Behind the
+        lock the password gate stands already, whatever holds an inhibitor.
         """
         return (device.has_hid_interface()
                 and not self._settings.disable_hid_treatment()
-                and not self._screensaver.inhibited
+                and (self._screensaver.active or not self._screensaver.inhibited)
                 and lock_gate_open(self._lock_available))
 
     def _hid_flow_suppressed_by_rule(self, device: Device) -> bool:
@@ -1198,8 +1199,8 @@ class DecisionEngine(QObject):
         # too — any HID interface can send keystrokes.
         #
         # The special-treatment path (auto-allow then lock) is skipped
-        # entirely when the user has disabled it in settings OR when
-        # screen locking is currently inhibited by a logind idle/block
+        # entirely when the user has disabled it in settings OR when locking
+        # a screen that is still unlocked is inhibited by a logind idle/block
         # inhibitor (dnf/rpm transaction, GNOME/KDE "Prevent screen
         # lock", systemd-inhibit --what=idle, ...). Auto-allowing a HID
         # device while lock is inhibited would hand an attached-keyboard
