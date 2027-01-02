@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 
 from PyQt6.QtCore import Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QCloseEvent
-from PyQt6.QtWidgets import QDialog, QDialogButtonBox, QFormLayout, QLabel, QMessageBox, QPushButton, QVBoxLayout
+from PyQt6.QtWidgets import QDialog, QFormLayout, QHBoxLayout, QLabel, QMessageBox, QPushButton, QVBoxLayout
 
 from usbguard_gui.device import Device, DeviceTarget, Persistence
 from usbguard_gui.gate import BlockReason, block_reason
@@ -29,6 +29,20 @@ def _plain_label(text: str) -> QLabel:
     label = QLabel(text or "(unknown)")
     label.setTextFormat(Qt.TextFormat.PlainText)
     return label
+
+
+def _button_row(*buttons: QPushButton) -> QHBoxLayout:
+    """The buttons in the given order.
+
+    Not a QDialogButtonBox: it sorts them by the rules of each desktop, which mixed
+    Allow and Block on GNOME and Xfce, and it makes its first accept button the
+    default when the dialog is shown.
+    """
+    row = QHBoxLayout()
+    row.addStretch()
+    for button in buttons:
+        row.addWidget(button)
+    return row
 
 
 class DeviceActionDialog(QDialog):
@@ -80,29 +94,23 @@ class DeviceActionDialog(QDialog):
         layout.addWidget(self._timeout_label)
 
         # Action buttons
-        btn_layout = QDialogButtonBox()
-
         self._btn_allow_always = QPushButton("Allow Always")
         self._btn_allow_always.clicked.connect(self._on_allow_always)
-        btn_layout.addButton(self._btn_allow_always, QDialogButtonBox.ButtonRole.AcceptRole)
 
         self._btn_allow_once = QPushButton("Allow Once")
         self._btn_allow_once.clicked.connect(self._on_allow_once)
-        btn_layout.addButton(self._btn_allow_once, QDialogButtonBox.ButtonRole.AcceptRole)
 
         self._btn_block_once = QPushButton("Block Once")
         self._btn_block_once.clicked.connect(self._on_block_once)
-        btn_layout.addButton(self._btn_block_once, QDialogButtonBox.ButtonRole.RejectRole)
 
         self._btn_block_always = QPushButton("Block Always")
         self._btn_block_always.clicked.connect(self._on_block_always)
-        btn_layout.addButton(self._btn_block_always, QDialogButtonBox.ButtonRole.RejectRole)
 
         self._btn_close = QPushButton("Close")
         self._btn_close.clicked.connect(self._on_close)
-        btn_layout.addButton(self._btn_close, QDialogButtonBox.ButtonRole.AcceptRole)
 
-        layout.addWidget(btn_layout)
+        layout.addLayout(_button_row(self._btn_allow_always, self._btn_allow_once, self._btn_close,
+                                     self._btn_block_once, self._btn_block_always))
 
         # Make 'Close' the default button so Enter dismisses the dialog without
         # deciding, instead of triggering an allow action.
@@ -341,16 +349,13 @@ class QuarantineDialog(QDialog):
         self._status.setWordWrap(True)
         layout.addWidget(self._status)
 
-        buttons = QDialogButtonBox()
         self._btn_keep_once = QPushButton("Keep Once")
         self._btn_keep_always = QPushButton("Keep Always")
         self._btn_block_always = QPushButton("Block Always")
-        for button, role in ((self._btn_keep_once, QDialogButtonBox.ButtonRole.AcceptRole),
-                             (self._btn_keep_always, QDialogButtonBox.ButtonRole.AcceptRole),
-                             (self._btn_block_always, QDialogButtonBox.ButtonRole.RejectRole)):
-            buttons.addButton(button, role)
+        buttons = (self._btn_keep_once, self._btn_keep_always, self._btn_block_always)
+        for button in buttons:
             button.setAutoDefault(False)
-        layout.addWidget(buttons)
+        layout.addLayout(_button_row(*buttons))
 
         self._btn_keep_once.clicked.connect(lambda: self.keep_once.emit())
         self._btn_keep_always.clicked.connect(lambda: self.keep_always.emit())

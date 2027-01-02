@@ -8,7 +8,7 @@ from dataclasses import replace
 import pytest
 from fakes import _FakeClient, _FakeScreensaver, _FakeSettings
 from PyQt6.QtCore import Qt
-from PyQt6.QtWidgets import QLabel, QMessageBox
+from PyQt6.QtWidgets import QDialog, QLabel, QMessageBox, QProxyStyle, QPushButton, QStyle
 
 from usbguard_gui.device import Device, DeviceTarget, Persistence
 from usbguard_gui.device_dialog import DeviceActionDialog, QuarantineDialog
@@ -25,6 +25,26 @@ def _dialog(*args, settings=None, **kwargs) -> DeviceActionDialog:
 def _warning_box(dialog: DeviceActionDialog) -> QMessageBox | None:
     """The warning box the dialog is showing, if any."""
     return dialog.findChild(QMessageBox)
+
+
+@pytest.fixture(params=[0, 1, 2, 3], ids=["Windows", "macOS", "KDE", "GNOME"])
+def desktop_style(request, qapp):
+    """Qt's four orders for the buttons of a dialog."""
+    class Style(QProxyStyle):
+        def styleHint(self, hint, option=None, widget=None, returnData=None) -> int:
+            if hint is QStyle.StyleHint.SH_DialogButtonLayout:
+                return request.param
+            return super().styleHint(hint, option, widget, returnData)
+
+    before = qapp.style().objectName()
+    qapp.setStyle(Style())
+    yield
+    qapp.setStyle(before)
+
+
+def _buttons_from_left(dialog: QDialog) -> list[str]:
+    dialog.show()
+    return [button.text() for button in sorted(dialog.findChildren(QPushButton), key=lambda button: button.x())]
 
 
 _RULE = (
@@ -95,6 +115,13 @@ class TestCloseIsDefaultButton:
         dialog = _dialog(_make_device(), _FakeClient())
         qtbot.addWidget(dialog)
         assert dialog._btn_close.text() == "Close"
+
+    def test_the_buttons_keep_their_order(self, desktop_style, qapp, qtbot) -> None:
+        """GNOME and Xfce put Block Always next to Allow Once."""
+        dialog = _dialog(_make_device(), _FakeClient())
+        qtbot.addWidget(dialog)
+
+        assert _buttons_from_left(dialog) == ["Allow Always", "Allow Once", "Close", "Block Once", "Block Always"]
 
     def test_close_button_is_default(self, qapp, qtbot) -> None:
         dialog = _dialog(_make_device(), _FakeClient())
@@ -220,6 +247,9 @@ class TestQuarantineDialog:
         for button in (dialog._btn_keep_once, dialog._btn_keep_always, dialog._btn_block_always):
             assert not button.isDefault()
             assert not button.autoDefault()
+
+    def test_the_buttons_keep_their_order(self, desktop_style, qapp, qtbot) -> None:
+        assert _buttons_from_left(self._dialog(qtbot)) == ["Keep Once", "Keep Always", "Block Always"]
 
     def test_a_compromised_device_warns_about_the_password(self, qapp, qtbot) -> None:
         dialog = QuarantineDialog(name="Kbd", device_id="1:2", port="1-1", present=True,
