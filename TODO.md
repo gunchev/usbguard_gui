@@ -162,8 +162,9 @@ Open findings of `docs/REVIEW-2026-11-15.md`; the details and the suggested fixe
       when its `lock_screen` action is forbidden, so the keyboard stayed blocked without a prompt.
       **Fixed 2027-01-02:** the app asks `GetActive` 5 seconds after such a lock, and prompts if the
       screen is not locked. Checked with KDE Plasma's real locker.
-- [ ] **Notice a different locker that appears later** (left from finding 18). The locker is chosen
-      once at startup.
+- [x] **Notice a different locker that appears later** (left from finding 18). The locker was chosen
+      once at startup. **Fixed 2027-01-02:** when it has been off the bus for 5 seconds, the app looks
+      for another one that is already running. While it is on the bus it stays in use.
 - [x] **Ask the rules, not a list of hashes, whether a keyboard is permanently allowed**
       (`docs/REVIEW-2026-11-15.md` finding 5). The list ignored the port and the rule order. A
       permanently allowed keyboard moved to another port got no reaction at all, and behind the lock

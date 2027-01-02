@@ -11,7 +11,7 @@ import logging
 from unittest.mock import ANY, AsyncMock, MagicMock, patch
 
 import pytest
-from dbus_fast import DBusError
+from dbus_fast import DBusError, MessageFlag
 
 from usbguard_gui.device import DeviceTarget
 
@@ -336,7 +336,7 @@ class TestScreensaverReappearanceReseedsActive:
             def on_active_changed(self, handler):
                 pass
 
-            async def call_get_active(self):
+            async def call_get_active(self, flags=MessageFlag.NONE):
                 state["get_active_calls"] += 1
                 return state["active"]
 
@@ -797,7 +797,7 @@ class TestScreensaverThreadRetry:
             def on_active_changed(self, handler):
                 pass
 
-            async def call_get_active(self):
+            async def call_get_active(self, flags=MessageFlag.NONE):
                 return False
 
             async def call_lock(self):
@@ -942,7 +942,7 @@ class TestScreensaverServiceFallback:
             def off_active_changed(self, handler):
                 del state["subscribed"][self._bus_name]
 
-            async def call_get_active(self):
+            async def call_get_active(self, flags=MessageFlag.NONE):
                 state["probed"].append(self._bus_name)
                 if self._bus_name in hanging:
                     await asyncio.Event().wait()
@@ -969,7 +969,9 @@ class TestScreensaverServiceFallback:
 
         async def scenario():
             try:
-                return await thread._find_service(FakeBus())
+                service, proxy = await thread._find_service(FakeBus(), MessageFlag.NONE)
+                thread._use_service(service, proxy)
+                return proxy
             except Exception as e:
                 return e
 
@@ -1050,6 +1052,54 @@ class TestScreensaverServiceFallback:
 
         thread._on_name_owner_changed(sa.GNOME_SCREENSAVER_BUS_NAME, ":1.42", "")
         assert emitted == [False]
+
+
+class TestReplacingALockerThatIsGone:
+    """Another locker is used only when the first one has really left."""
+
+    @staticmethod
+    def _gone(find_service):
+        import usbguard_gui.screensaver as sa
+
+        thread = sa._ScreensaverThread()
+        thread._bus = MagicMock()
+        thread._proxy = MagicMock()
+        thread._on_name_owner_changed(sa.SCREENSAVER_BUS_NAME, ":1.42", "")
+        thread._find_service = find_service
+        return thread
+
+    def test_the_main_loop_looks_for_one_after_a_moment(self) -> None:
+        thread = self._gone(AsyncMock())
+
+        assert thread._service_gone is True
+        assert thread._probe_at is not None
+
+    def test_no_locker_is_started_for_it(self) -> None:
+        find_service = AsyncMock(side_effect=RuntimeError("none"))
+        thread = self._gone(find_service)
+
+        asyncio.run(thread._replace_service())
+
+        find_service.assert_awaited_once_with(thread._bus, MessageFlag.NO_AUTOSTART)
+        assert thread._service_gone is True
+
+    def test_the_first_locker_wins_when_it_returns_during_the_search(self) -> None:
+        import usbguard_gui.screensaver as sa
+
+        other = MagicMock()
+
+        async def find_service(_bus, _flags):
+            thread._on_name_owner_changed(sa.SCREENSAVER_BUS_NAME, "", ":1.43")
+            return sa._SCREENSAVER_SERVICES[1], other
+
+        thread = self._gone(find_service)
+        first = thread._proxy
+
+        asyncio.run(thread._replace_service())
+
+        assert thread._proxy is first
+        assert thread._service_name == sa.SCREENSAVER_BUS_NAME
+        other.on_active_changed.assert_not_called()
 
 
 class TestScreenSaverLockSignature:

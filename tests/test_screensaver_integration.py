@@ -343,6 +343,53 @@ def test_a_lock_without_an_effect_is_reported(qtbot, private_session_bus, monkey
             monitor.stop()
 
 
+def test_another_locker_takes_over_when_the_first_is_gone(qtbot, private_session_bus, monkeypatch):
+    monkeypatch.setattr("usbguard_gui.screensaver._CONNECT_RETRY_INTERVAL", 0.2)
+    with _running_lockers([_GNOME]) as first:
+        monitor = ScreensaverMonitor()
+        try:
+            monitor.connect()
+            qtbot.waitUntil(lambda: monitor.connected, timeout=5000)
+            first[0].stop()
+            qtbot.waitUntil(lambda: not monitor.connected, timeout=5000)
+
+            with _running_lockers([_XFCE]) as second:
+                qtbot.waitUntil(lambda: monitor.connected, timeout=5000)
+                monitor.lock()
+                assert second[0].lock_called.wait(timeout=5)
+                second[0].emit_active(True)
+                qtbot.waitUntil(lambda: monitor.active, timeout=5000)
+
+                with _running_lockers([_GNOME]) as returned:
+                    returned[0].emit_active(False)
+                    qtbot.wait(300)
+                    assert monitor.active is True, "the locker in use is the only one that counts"
+                    assert monitor.connected is True
+        finally:
+            monitor.stop()
+
+
+def test_a_restarted_locker_is_not_replaced(qtbot, private_session_bus, monkeypatch):
+    """Another one may be running next to it, as on a KDE desktop with Xfce installed."""
+    monkeypatch.setattr("usbguard_gui.screensaver._CONNECT_RETRY_INTERVAL", 1.0)
+    with _running_lockers([_FREEDESKTOP, _XFCE]) as stubs:
+        monitor = ScreensaverMonitor()
+        try:
+            monitor.connect()
+            qtbot.waitUntil(lambda: monitor.connected, timeout=5000)
+            stubs[0].stop()
+            qtbot.waitUntil(lambda: not monitor.connected, timeout=5000)
+
+            with _running_lockers([_FREEDESKTOP]) as restarted:
+                qtbot.waitUntil(lambda: monitor.connected, timeout=5000)
+                qtbot.wait(1200)
+                monitor.lock()
+                assert restarted[0].lock_called.wait(timeout=5)
+                assert not stubs[1].lock_called.is_set()
+        finally:
+            monitor.stop()
+
+
 def test_no_service_reports_disconnected(qtbot, private_session_bus):
     monitor = ScreensaverMonitor()
     events: list[bool] = []
