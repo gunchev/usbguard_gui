@@ -237,7 +237,8 @@ lock rather than pretending:
 - **A logind idle/block inhibitor is held** (a `dnf`/`rpm` transaction, a *"Prevent screen
   lock"* toggle, `systemd-inhibit --what=idle`, …). The auto-allow-then-lock flow is
   skipped and the HID device falls through to the normal prompt path, where it is **not**
-  auto-allowed.
+  auto-allowed. This holds only while the screen is unlocked: behind the lock the inhibitor
+  has nothing left to prevent, and a keyboard you plug in there works as described above.
 
   The reason is intent rather than capability. An explicit `ScreenSaver.Lock()` usually *does*
   get through an `idle` inhibitor — that class suppresses the idle *transition*, not a

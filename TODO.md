@@ -147,9 +147,10 @@ Open findings of `docs/REVIEW-2026-11-15.md`; the details and the suggested fixe
       the code did it with another keyboard and mouse connected too.
       Decided 2027-01-02: re-allow only when `_has_other_live_input()` finds nothing else; otherwise
       the device stays blocked, the warning stays open and the owner clicks Keep.
-- [ ] **Allow a keyboard plugged in behind the lock even if an inhibitor is held** (finding 6).
-      During a package update, for example, it stays blocked until the unlock it was needed for.
-      This changes a contract that a test pins, so it needs a decision first.
+- [x] **Allow a keyboard plugged in behind the lock even if an inhibitor is held** (finding 6).
+      During a package update, for example, it stayed blocked until the unlock it was needed for.
+      Decided and **fixed 2027-01-02:** an inhibitor counts only while the screen is unlocked. Behind
+      the lock there is nothing left to lock, and the password gate is in place.
 - [x] **Recover after one failed `Lock()`** (finding 18). A single error or a lock slower than 5
       seconds turned the automatic HID flow off until the screen locker or the app restarted.
       **Fixed 2027-01-02:** the app asks `GetActive` again every 5 seconds. A keyboard that waited for

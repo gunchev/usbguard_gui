@@ -452,24 +452,18 @@ class TestHIDWhenLockInhibited:
         assert fake_client.apply_policy_calls == []
         qtbot.waitUntil(lambda: fake_screensaver.lock_calls == 1, timeout=8000)
 
-    def test_hid_insert_while_locked_and_inhibited_prompts(self, tray_app, fake_client, fake_screensaver,
-                                                           qtbot) -> None:
-        """Even with the screen already locked, an inhibit must block the auto-allow."""
+    def test_hid_insert_behind_the_lock_ignores_the_inhibitor(self, tray_app, fake_client, fake_screensaver) -> None:
+        """The screen is locked already, so there is no wish against locking left to
+        respect, and the password gate is in place.  Without the allow, a package
+        update would lock out an owner who returns through a KVM switch."""
         fake_screensaver._inhibited = True
         fake_screensaver._active = True
 
-        fake_client.device_presence_changed.emit(
-            1, 1, int(DeviceTarget.BLOCK),
-            'block id 1234:abcd serial "" name "Test Keyboard" '
-            'hash "abc123" parent-hash "" via-port "1-1" '
-            'with-interface 03:00:00 with-connect-type hotplug',
-            {},
-        )
+        fake_client.device_presence_changed.emit(1, int(PresenceEvent.INSERT), int(DeviceTarget.BLOCK),
+                                                 _make_hid_device().raw_rule, {})
 
-        # No auto-allow happened.
-        assert fake_client.apply_policy_calls == []
-        # Screen-locked fallback: device is deferred rather than prompted immediately.
-        assert dialog_identity(_make_hid_device()) in tray_app._engine._screensaver_pending_devices
+        assert fake_client.apply_policy_calls == [(1, DeviceTarget.ALLOW, Persistence.UNCHANGED)]
+        assert dialog_identity(_make_hid_device()) in tray_app._engine._locked_allows, "the unlock must revoke it"
 
 
 # ---------------------------------------------------------------------------
