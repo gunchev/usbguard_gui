@@ -79,6 +79,20 @@
       lock-first contract — but it must not be able to shadow a HID rule placed above it, which is
       the ordering check the insert needs anyway (`Policy::appendRule` rejects `parent_id = 0`, so
       landing a rule at position #1 is its own special case).
+- [ ] **TUI front end over the same core (proof, not a product).** A
+      [textual](https://textual.textualize.io/) app sharing `decision.py`, `gate.py`, `device.py`
+      and `dbus_client.py` with the tray GUI. **The point is to demonstrate the core/UI split is
+      real** — the security contract must be provable from one implementation, not two that drift.
+      What is Qt-free today and reusable as-is: `device.py`, `gate.py`, `ui_strings.py`, and the
+      pure functions inside `decision.py`. What is not, and is the actual work:
+      `DecisionEngine` is a `QObject` that publishes via `pyqtSignal`, `AsyncWorkerThread` is a
+      `QThread`, and `ScreensaverMonitor` is a `QObject` — so the threading model has to be
+      abstracted (asyncio + a plain callback/signal seam) before a non-Qt host can drive it. Keep the
+      tray GUI as the shipped product; the TUI is a second consumer, not a rewrite.
+      **Constraints:** the HID lock-first flow (`docs/USAGE.md` → *HID Devices*) must be
+      identical in both hosts — same `gate.py` calls, same ordering — and the shared test suite has to
+      run against both, or the "proof" only proves the copy. Terminal-only hosts also lose the
+      polkit-agent path and any notification surface, so scope it to the device list + action dialog.
 - [ ] Broader DE testing beyond the 1.0 targets: GNOME (with systray extension), LXDE, others.
 - [ ] Warn when an action would leave no local input device. **Warn, never forbid** — the app
       cannot see BMC/IPMI/serial console/SSH, so any hard prohibition is wrong for a real share
@@ -183,18 +197,4 @@ Open findings of `docs/REVIEW-2026-11-15.md`; the details and the suggested fixe
 - [ ] Test on LXQT (and XFCE if that machine is reachable), and the confirmed lock (finding 3) on
       GNOME too: plug in a keyboard while the screen is blank but not locked, and while it waits for
       a delayed lock. The screen must ask for the password before the keyboard works.
-- [ ] **TUI front end over the same core (proof, not a product).** A
-      [textual](https://textual.textualize.io/) app sharing `decision.py`, `gate.py`, `device.py`
-      and `dbus_client.py` with the tray GUI. **The point is to demonstrate the core/UI split is
-      real** — the security contract must be provable from one implementation, not two that drift.
-      What is Qt-free today and reusable as-is: `device.py`, `gate.py`, `ui_strings.py`, and the
-      pure functions inside `decision.py`. What is not, and is the actual work:
-      `DecisionEngine` is a `QObject` that publishes via `pyqtSignal`, `AsyncWorkerThread` is a
-      `QThread`, and `ScreensaverMonitor` is a `QObject` — so the threading model has to be
-      abstracted (asyncio + a plain callback/signal seam) before a non-Qt host can drive it. Keep the
-      tray GUI as the shipped product; the TUI is a second consumer, not a rewrite.
-      **Constraints:** the HID lock-first flow (`docs/USAGE.md` → *HID Devices*) must be
-      identical in both hosts — same `gate.py` calls, same ordering — and the shared test suite has to
-      run against both, or the "proof" only proves the copy. Terminal-only hosts also lose the
-      polkit-agent path and any notification surface, so scope it to the device list + action dialog.
 - [ ] Release v1.0 (`release.py`).
