@@ -154,8 +154,8 @@ Open findings of `docs/REVIEW-2026-11-15.md`; the details and the suggested fixe
       reported active. That was wrong in KDE Plasma's grace period, and by their source the other
       lockers can also be active without a lock.
       **Fixed 2027-01-02:** the app asks for a real lock and allows a keyboard only when the locker
-      confirms it. Checked with KDE Plasma's real locker, which ended its grace period. The other
-      desktops are in the test item below.
+      confirms it. Checked with KDE Plasma's real locker, which ended its grace period. GNOME, LXQt
+      and XFCE are in the test item below, Cinnamon, MATE and light-locker under Post-1.0.
 - [x] **Decide when a quarantined device may be re-allowed by a replug.** A quarantined HID device
       that reconnects while the screen is unlocked was allowed without a click, and its warning
       closed (`_handle_quarantine_replug()` in `decision.py`). A malicious device can reconnect by

@@ -54,7 +54,7 @@ RECONNECT_BASE_INTERVAL = 5
 RECONNECT_MAX_INTERVAL = 60
 # Milliseconds between the HID warning notification and the actual screen lock.
 # The device stays blocked by USBGuard's default policy during this window (it is
-# only allowed after the screen has locked, in DecisionEngine.on_screensaver_locked),
+# only allowed once the lock is confirmed, in DecisionEngine.on_lock_confirmed),
 # so this delay does not reopen the keystroke-injection window — it just gives
 # the tray notification time to appear before the screen blanks.
 HID_LOCK_NOTIFY_DELAY_MS = 5000

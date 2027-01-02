@@ -1,6 +1,6 @@
 # HID Unlock Quarantine — Design and Threat Model
 
-**Status:** implemented 2026-12-08 on `hid-quarantine` (slices 1-5); kept as the design record.
+**Status:** implemented 2026-12-08, the confirmed lock (§3.8) 2027-01-02; kept as the design record.
 **Origin:** `docs/REVIEW-2026-11-15.md` finding 2 (High, 1.0 release blocker).
 **User-facing contract:** `docs/USAGE.md` → *HID Devices* (plain language, same
 behaviour). This document is the full design: assumptions, use cases, corner cases, the threat
@@ -65,7 +65,7 @@ only *live* inputs for free.
 |---|---|
 | HID treatment default | ON (the shipped default). |
 | Insert while unlocked, another live input present | Confirm prompt (~16 s countdown), no auto-lock, nothing armed; timeout applies nothing (fail-closed). |
-| Insert while unlocked, might be the only input | Notice, 5 s, screen locks, allow behind the lock; armed at insert. |
+| Insert while unlocked, might be the only input | Notice, 5 s, screen locks, allow behind the lock; armed when allowed. |
 | Insert while locked | Auto-allowed only behind a confirmed lock (§3.8) and if it might be the only live keyboard (kernel input check, §3.4); otherwise deferred and prompted at unlock. Enumeration failure: arm anyway (anti-lockout outranks verification), mark the cycle unverified. |
 | At unlock | Block armed devices **first**, then: exempt if the device owns the only live keyboard, no baseline keyboard vanished, and the cycle is verified; otherwise the persistent warning. |
 | Quarantine warning | Persistent window, no timeout, no Escape, no default Allow; Keep Once (default) / Keep Always / Block Always; buttons disabled until the block is confirmed; plain text for every device-supplied string; replug recovery, only with no other live input and no permanent block rule, with a port-change notice. |
@@ -356,6 +356,9 @@ The enumeration trusts the kernel; the kernel trusts only the bus topology.
   exemption then keeps it allowed. `docs/USAGE.md` tells these users to disable the treatment.
 - **KDE with the `lock_screen` action forbidden** (`kdeglobals`, set by an administrator) —
   `Lock()` reports success and does nothing, so an idle lock keeps its grace period.
+  `docs/USAGE.md` tells these users to disable the treatment too.
+- **Cinnamon with locking switched off, or an account that cannot lock** — `Lock()` only covers
+  the screen and the locker reports it as active, without a way to ask whether it is locked.
 - **light-locker shows its greeter about a second after `Lock()`** — a keyboard allowed in that
   second types into a session that is covered but not locked yet.
 - **App restart** — in-memory quarantine lost (§6.8).

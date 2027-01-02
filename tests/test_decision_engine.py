@@ -2644,9 +2644,9 @@ class TestAntiLockoutBranch:
     once so it can type the password; that allow is the invariant this app
     exists to enforce.  What this class pins is everything the branch must
     NOT do around it: no dialog, no deferred state, no lock timer, no notice
-    a locked user cannot read — and, crucially, that the allow runs before
-    the permanent-hash cache skip, so a whitelisted keyboard is still let
-    through while locked.
+    a locked user cannot read — and, crucially, that the known rules are not
+    asked first, so a keyboard that they allow is still let through while
+    locked.
     """
 
     _RULE = ('block id 1234:abcd serial "" name "Keyboard" hash "aaa111" '

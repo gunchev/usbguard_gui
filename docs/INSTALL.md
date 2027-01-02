@@ -45,6 +45,10 @@ answer, so the open rule still allows everybody, wherever the other file is. Up 
 this page said that a tightened copy in `/etc/polkit-1/rules.d/` overrides the packaged rule.
 That was wrong: if you relied on it, switch to the strict policy.
 
+**Remove `/etc/polkit-1/rules.d/70-usbguard_gui.rules` if you have it.** Older versions told you to
+copy it there. It is the open policy, and the strict one has no effect next to it. Packages up to
+version 0.13.1 contain it as well; an upgrade removes that one, and a downgrade brings it back.
+
 ### Fedora
 
 On Fedora installing the RPM package will start the app on session start in KDE.
@@ -100,8 +104,6 @@ group name in the strict rule.
 ```bash
 sudo cp rpm/70-usbguard_gui-strict.rules /etc/polkit-1/rules.d/
 ```
-
-If you installed `70-usbguard_gui.rules` from an older version, remove it: it is the open policy.
 
 You may also want to install the `dist/usbguard_gui*.desktop' files and the icon.
 
