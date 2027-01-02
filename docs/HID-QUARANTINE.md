@@ -2,7 +2,7 @@
 
 **Status:** implemented 2026-12-08 on `hid-quarantine` (slices 1-5); kept as the design record.
 **Origin:** `docs/REVIEW-2026-11-15.md` finding 2 (High, 1.0 release blocker).
-**User-facing contract:** `README.md` → *How It Works → HID Devices* (plain language, same
+**User-facing contract:** `docs/USAGE.md` → *HID Devices* (plain language, same
 behaviour). This document is the full design: assumptions, use cases, corner cases, the threat
 model, and why each decision is what it is.
 
@@ -146,7 +146,8 @@ A shrink — masking, the user's own unplug, a Bluetooth keyboard sleeping throu
 denies the exemption and falls back to block + warning. Fail-safe: the honest cases pay one
 Keep click; the masking attack gets nothing. **Enumeration failure falls asymmetrically:**
 at *arming*, arm anyway (anti-lockout outranks verification) but mark the cycle
-*unverified*; at *unlock*, an unverified cycle cannot take the exemption — block + warn.
+*unverified*; at *unlock*, an unverified cycle cannot take the exemption — block + warn; at
+a *replug*, re-allow, because the owner may have no other input to click Keep with.
 Anti-lockout fails open; the exemption fails closed.
 
 The warning copy after a shrink or an unverified cycle should say the user may have typed
@@ -244,8 +245,8 @@ The enumeration trusts the kernel; the kernel trusts only the bus topology.
    Buttons stay disabled until the block is confirmed. If the device is the only input at
    all, unplug and replug — same port or another — and it works, unless a permanent rule
    blocks it; the window says so. With another live input the replug is not an answer: only
-   a click on Keep is. An input that is live but unusable (a wireless receiver whose keyboard
-   is dead) has to be unplugged first.
+   a click on Keep is (but see §3.4 for an unreadable input list). An input that is live but
+   unusable (a wireless receiver whose keyboard is dead) has to be unplugged first.
 8. **Permanently blocked keyboard replugged.** The rule match suppresses the flow; it
    prompts like any other device. A recorded Block is never silently overridden behind a
    lock.
@@ -270,7 +271,7 @@ The enumeration trusts the kernel; the kernel trusts only the bus topology.
    user cannot type. Recovery: unplug one device (the unfamiliar one), replug. Narrow,
    documented, inherent to any arming heuristic.
 5. **Enumeration failure.** Arm anyway (anti-lockout), mark unverified → no exemption at
-   unlock, block + warn (§3.4).
+   unlock, block + warn; a replug re-allows (§3.4).
 6. **Rogue hub masks the user's keyboard.** The baseline catches the disappearance → no
    exemption, warning.
 7. **Identical unit / descriptor clone replugged on another port.** The port-agnostic key
@@ -287,8 +288,9 @@ The enumeration trusts the kernel; the kernel trusts only the bus topology.
     apply; per-desktop verification is finding 3's release-blocker work.
 11. **Held Allow on a HID device** (clicked while the device was off the bus). Still handed
     to the lock-first flow, never applied directly outside the lock — unchanged.
-12. **Device-supplied strings.** Rendered as plain text everywhere in the warning and
-    notices (finding 8); no rich text, no markup.
+12. **Device-supplied strings.** Rendered as plain text in the warning and the prompt; no
+    rich text, no markup. Tray notices pass them on unescaped: whether a desktop renders
+    markup there is still open (finding 8, `TODO.md`).
 13. **The warning shows no USBGuard device number** — name, VID:PID and port only; the
     number is per-incarnation and meaningless to users.
 14. **Replug while the screen is locked** is not confirmation: the normal flow runs, the
@@ -338,8 +340,6 @@ The enumeration trusts the kernel; the kernel trusts only the bus topology.
 ## 9. References
 
 - `docs/REVIEW-2026-11-15.md` — findings 1–18, assumptions A1–A9; finding 10 is High.
-- `handover.md` — the working session record for this change (decisions with rationale,
-  the state machine, implementation notes, residuals); retained until the work ships.
-- `README.md` → *How It Works → HID Devices* — the user-facing contract.
+- `docs/USAGE.md` → *HID Devices* — the user-facing contract.
 - `docs/pam-lite.md` — the post-1.0 strong-unlock design note.
 - `AGENTS.md` → *Read this first* — the agent-facing invariant.
