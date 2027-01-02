@@ -82,10 +82,13 @@ class _FakeScreensaver(QObject):
     active_changed = pyqtSignal(bool)
     inhibit_changed = pyqtSignal(bool)
     connection_changed = pyqtSignal(bool)
+    lock_confirmed = pyqtSignal(bool)
 
     def __init__(self, connected: bool = True) -> None:
         super().__init__()
         self.lock_calls: int = 0
+        #: What confirm_lock() reports at once; None leaves it unanswered.
+        self.confirms: bool | None = True
         self._active: bool = False
         self._inhibited: bool = False
         self._connected: bool = connected
@@ -110,6 +113,10 @@ class _FakeScreensaver(QObject):
 
     def lock(self) -> None:
         self.lock_calls += 1
+
+    def confirm_lock(self) -> None:
+        if self.confirms is not None:
+            self.lock_confirmed.emit(self.confirms)
 
 
 class _FakeSettings:

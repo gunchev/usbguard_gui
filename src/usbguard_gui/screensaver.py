@@ -8,7 +8,7 @@ import time
 from dataclasses import dataclass
 from typing import Any
 
-from dbus_fast import BusType, DBusError
+from dbus_fast import BusType, DBusError, Message, MessageType
 from dbus_fast.aio import MessageBus
 from PyQt6.QtCore import QObject, pyqtSignal
 
@@ -52,6 +52,9 @@ XFCE_SCREENSAVER_IFACE = "org.xfce.ScreenSaver"
 LOGIN1_BUS_NAME = "org.freedesktop.login1"
 LOGIN1_PATH = "/org/freedesktop/login1"
 LOGIN1_MANAGER_IFACE = "org.freedesktop.login1.Manager"
+# The caller's own session, or the user's graphical one for a user service.
+LOGIN1_SESSION_PATH = "/org/freedesktop/login1/session/auto"
+LOGIN1_SESSION_IFACE = "org.freedesktop.login1.Session"
 
 # Seconds between polls of logind's inhibitor list. Short enough that a
 # user-initiated "prevent screen lock" toggle is picked up before the next
@@ -69,6 +72,14 @@ _CONNECT_RETRY_INTERVAL = 5.0
 # answers would otherwise hang the connect loop or the lock path forever.
 _PROBE_TIMEOUT = 2.0
 _CALL_TIMEOUT = 5.0
+
+# Seconds a screen has to be active before it is asked to lock.  KDE passes the
+# request on as a signal to the process that draws the lock screen.  One that was
+# started a moment ago does not expect the signal yet and is killed by it.
+_LOCK_SETTLE_TIME = 2.0
+
+# GNOME sets logind's LockedHint without waiting for the answer.
+_LOCKED_HINT_TIMEOUT = 2.0
 
 # Pre-load introspection XML at import time so the async event loop never
 # blocks on file I/O.
@@ -91,10 +102,13 @@ class _ScreensaverService:
     # Cinnamon's Lock() takes the away message as its one argument; every
     # other known locker takes no arguments.
     lock_takes_message: bool = False
+    # GNOME's Lock() answers even when its settings, or an account without a
+    # password, prevent the lock.  Its LockedHint in logind tells the truth.
+    sets_locked_hint: bool = False
 
 
 # Screen-lock services to probe, in order.  The freedesktop one comes first so
-# that desktops providing it (KDE, light-locker, xscreensaver, newer MATE, ...)
+# that desktops providing it (KDE, light-locker, newer MATE, ...)
 # keep using it even when another desktop's locker happens to be installed.
 # Desktop-specific names are the fallback for sessions where the freedesktop
 # proxy only answers NotSupported (GNOME/Cinnamon) or does not exist at all
@@ -102,7 +116,7 @@ class _ScreensaverService:
 _SCREENSAVER_SERVICES = (
     _ScreensaverService(SCREENSAVER_BUS_NAME, SCREENSAVER_PATH, SCREENSAVER_IFACE, _SCREENSAVER_INTROSPECTION),
     _ScreensaverService(GNOME_SCREENSAVER_BUS_NAME, GNOME_SCREENSAVER_PATH, GNOME_SCREENSAVER_IFACE,
-                        _GNOME_SCREENSAVER_INTROSPECTION),
+                        _GNOME_SCREENSAVER_INTROSPECTION, sets_locked_hint=True),
     _ScreensaverService(CINNAMON_SCREENSAVER_BUS_NAME, CINNAMON_SCREENSAVER_PATH, CINNAMON_SCREENSAVER_IFACE,
                         _CINNAMON_SCREENSAVER_INTROSPECTION, lock_takes_message=True),
     _ScreensaverService(MATE_SCREENSAVER_BUS_NAME, MATE_SCREENSAVER_PATH, MATE_SCREENSAVER_IFACE,
@@ -117,6 +131,7 @@ class _ScreensaverThread(AsyncWorkerThread):
     connected = pyqtSignal(bool)
     active_changed = pyqtSignal(bool)
     inhibit_changed = pyqtSignal(bool)
+    lock_confirmed = pyqtSignal(bool)
     error_occurred = pyqtSignal(str)
 
     def __init__(self, parent: QObject | None = None) -> None:
@@ -138,6 +153,11 @@ class _ScreensaverThread(AsyncWorkerThread):
         # When to ask the locker for its state again after it failed a call;
         # None while it answers.
         self._probe_at: float | None = None
+        self._active_since = 0.0
+        self._lock_sent_at: float | None = None
+        # Whether this activation is known to need a password, because the app
+        # asked for the lock.
+        self._lock_is_real = False
 
     @property
     def active(self) -> bool:
@@ -329,6 +349,12 @@ class _ScreensaverThread(AsyncWorkerThread):
             # keyboard is allowed only behind a locker that is available.
             self._probe_at = None
             self.connected.emit(True)
+        if active and not self._active:
+            self._active_since = time.monotonic()
+            self._lock_is_real = (self._lock_sent_at is not None
+                                  and self._active_since - self._lock_sent_at <= _CALL_TIMEOUT)
+        if not active:
+            self._lock_sent_at = None
         self._active = active
         log.debug("Screensaver active: %s", active)
         self.active_changed.emit(active)
@@ -407,10 +433,7 @@ class _ScreensaverThread(AsyncWorkerThread):
             return
         generation = self._owner_generation
         try:
-            if self._service is not None and self._service.lock_takes_message:
-                await asyncio.wait_for(self._proxy.call_lock(""), timeout=_CALL_TIMEOUT)
-            else:
-                await asyncio.wait_for(self._proxy.call_lock(), timeout=_CALL_TIMEOUT)
+            await asyncio.wait_for(self._call_lock(), timeout=_CALL_TIMEOUT)
             self._probe_at = None
             self.connected.emit(True)
         except Exception as e:
@@ -419,11 +442,95 @@ class _ScreensaverThread(AsyncWorkerThread):
                 log.debug("The screen is locked although Lock() failed: %s", reason)
                 return
             log.warning("Failed to lock screen: %s", reason)
+            self._lock_sent_at = None
             self._on_call_failed(generation)
+
+    async def _call_lock(self) -> None:
+        self._lock_sent_at = time.monotonic()
+        if self._service is not None and self._service.lock_takes_message:
+            await self._proxy.call_lock("")
+        else:
+            await self._proxy.call_lock()
 
     def lock(self) -> None:
         if self._proxy and self._loop:
             self._schedule(self._do_lock())
+
+    async def _do_confirm_lock(self) -> None:
+        """Turn an active screen into a real lock and report whether it is one.
+
+        "Active" can mean a screen that any key brings back: KDE has a grace
+        period after an idle lock, and the other lockers can blank first and
+        lock later.  Asking for the lock ends both.  A keyboard must not be
+        allowed before that, or its first key press opens the session.
+
+        No report means that the state changed or the locker did not answer.
+        The event that follows either asks again or ends the wait.
+        """
+        if not self._active:
+            return
+        generation, revision = self._owner_generation, self._active_revision
+        lock: asyncio.Future[None] | None = None
+        confirmed = True
+        try:
+            if not self._lock_is_real:
+                settle = self._active_since + _LOCK_SETTLE_TIME - time.monotonic()
+                if settle > 0 and not await self._sleep(settle):
+                    return
+                if (generation, revision) != (self._owner_generation, self._active_revision):
+                    return
+                # Older MATE never answers Lock(), so its answer is not awaited.
+                # D-Bus keeps the order: a locker that answers GetActive has
+                # handled the Lock() sent before it.
+                lock = asyncio.ensure_future(self._call_lock())
+                await asyncio.sleep(0)
+            active = bool(await asyncio.wait_for(self._proxy.call_get_active(), timeout=_CALL_TIMEOUT))
+            if lock is not None and lock.done() and (error := lock.exception()) is not None:
+                log.warning("The active screen could not be locked: %s", error)
+                confirmed = False
+        except Exception as e:
+            log.warning("The screen lock could not be confirmed: %s", "timed out" if isinstance(e, TimeoutError) else e)
+            self._on_call_failed(generation)
+            return
+        finally:
+            if lock is not None:
+                lock.cancel()
+        if confirmed and active and self._service is not None and self._service.sets_locked_hint:
+            confirmed = await self._session_is_locked()
+        if (generation, revision) != (self._owner_generation, self._active_revision):
+            return
+        if not active:
+            self._on_active_changed(False)
+            return
+        self._lock_is_real = confirmed
+        self.lock_confirmed.emit(confirmed)
+
+    async def _session_is_locked(self) -> bool:
+        """Whether logind hears from the desktop that the session is locked."""
+        if self._system_bus is None:
+            return False
+        question = Message(destination=LOGIN1_BUS_NAME, path=LOGIN1_SESSION_PATH,
+                           interface="org.freedesktop.DBus.Properties", member="Get",
+                           signature="ss", body=[LOGIN1_SESSION_IFACE, "LockedHint"])
+        deadline = time.monotonic() + _LOCKED_HINT_TIMEOUT
+        while self._running and time.monotonic() < deadline:
+            try:
+                reply = await asyncio.wait_for(self._system_bus.call(question), timeout=_LOCKED_HINT_TIMEOUT)
+            except Exception as e:
+                log.warning("logind did not say whether the session is locked: %s", e)
+                return False
+            if reply is None or reply.message_type is not MessageType.METHOD_RETURN:
+                log.warning("logind did not say whether the session is locked")
+                return False
+            if reply.body[0].value:
+                return True
+            await asyncio.sleep(0.1)
+        log.warning("The screen is active, but the session is not locked")
+        return False
+
+    def confirm_lock(self) -> None:
+        if self._proxy and self._loop:
+            self._schedule(self._do_confirm_lock())
 
 
 class ScreensaverMonitor(QObject):
@@ -433,6 +540,7 @@ class ScreensaverMonitor(QObject):
     inhibit_changed = pyqtSignal(bool)
 
     connection_changed = pyqtSignal(bool)
+    lock_confirmed = pyqtSignal(bool)  # the answer to confirm_lock()
 
     def __init__(self, parent: QObject | None = None) -> None:
         super().__init__(parent)
@@ -472,6 +580,7 @@ class ScreensaverMonitor(QObject):
         self._thread.connected.connect(self._on_connected)
         self._thread.active_changed.connect(self._on_active_changed)
         self._thread.inhibit_changed.connect(self._on_inhibit_changed)
+        self._thread.lock_confirmed.connect(self.lock_confirmed)
         self._thread.start()
         return True
 
@@ -507,3 +616,8 @@ class ScreensaverMonitor(QObject):
     def lock(self) -> None:
         if self._thread:
             self._thread.lock()
+
+    def confirm_lock(self) -> None:
+        """Ask for a real lock behind the active screen; `lock_confirmed` answers."""
+        if self._thread:
+            self._thread.confirm_lock()

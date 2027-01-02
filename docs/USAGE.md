@@ -147,8 +147,8 @@ itself cannot see):
 **A device attached while the screen is locked:**
 
 - If it might be your only keyboard (the same kernel input check), it is temporarily
-  allowed immediately, so you can use it to unlock — and at unlock it stays allowed as
-  above, because it carried the password.
+  allowed as soon as the lock is confirmed, so you can use it to unlock — and at unlock it
+  stays allowed as above, because it carried the password.
 - If another keyboard exists — yours, the laptop's internal one, a Bluetooth one — it is
   **not** allowed behind the lock. It stays blocked, and you are prompted for it at unlock
   together with everything else that connected during your absence.
@@ -173,10 +173,16 @@ the rules. A device returning on a
 different port is called out in a notice, because an identical unit on another port is
 indistinguishable from the original.
 
-**This defence assumes unlocking is done by typing a password.** If your desktop unlocks
-without one (a grace period, blanking without lock, lock-after-delay), the app cannot tell
-who ended the lock, and such devices fall back to the quarantine warning instead of the
-only-keyboard exemption above.
+**This defence assumes that the unlock needs a password.** A blank screen is not always a
+locked one: KDE Plasma accepts any key for some seconds after an idle lock, and other
+desktops can blank the screen first and lock it later, or not at all. So before the app
+allows a keyboard, it asks for a real lock. If you plug in a keyboard while the screen is
+blank or in such a grace period, **the screen locks and you need the password**. If the
+desktop does not confirm the lock, the device stays blocked and you are prompted at unlock.
+
+KDE Plasma can be set up to never ask for a password (`RequirePassword=false` in
+`kscreenlockerrc`), and the app cannot see that. In that case disable the special HID
+treatment as described below.
 
 **A permanently blocked device never gets the automatic flow** — it is prompted like any
 other device, so a Block you recorded is never silently overridden behind a lock.
@@ -204,7 +210,7 @@ probes them in order, using the first one that answers a real `GetActive` call:
 
 | Locker | D-Bus service | Notes |
 |---|---|---|
-| freedesktop (KDE, light-locker, xscreensaver, MATE ≥ 1.28.1, …) | `org.freedesktop.ScreenSaver` | Preferred; tried first |
+| freedesktop (KDE, light-locker, MATE ≥ 1.28.1, …) | `org.freedesktop.ScreenSaver` | Preferred; tried first |
 | GNOME Shell | `org.gnome.ScreenSaver` | |
 | Cinnamon | `org.cinnamon.ScreenSaver` | `Lock()` takes the away message |
 | MATE < 1.28.1 | `org.mate.ScreenSaver` | |
@@ -219,8 +225,8 @@ locker is used instead.
 Two situations break the lock assumption and the app refuses the one click that needs the
 lock rather than pretending:
 
-- **No screen-lock service** (none of the services above is reachable — a locker-less or
-  unusual session). The tray shows *"Screen locking unavailable"* and the **automatic** HID
+- **No screen-lock service** (none of the services above is reachable — a session without a
+  locker, or with one that has no such service, like `xscreensaver`). The tray shows *"Screen locking unavailable"* and the **automatic** HID
   flows do not run: nothing is auto-allowed behind a lock and nothing is armed — a
   newly-attached keyboard gets the ordinary prompt and stays blocked until you decide.
   What the lock guards is only that automatic path, which would otherwise allow a keyboard

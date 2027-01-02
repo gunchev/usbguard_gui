@@ -95,10 +95,10 @@
 - [ ] **L10: serialize the revoke with its confirmation fetch.** `apply_device_policy` and
       `fetch_devices` are independent scheduled tasks; if the snapshot precedes the block the
       review is stuck in retry with no UI. Chain the fetch after the apply.
-- [ ] **L11: never allow without a record.** `on_screensaver_locked()` allows with no
-      `_locked_allows` record when `_hid_pending_info` lacks the id (unreachable today, but
-      exercised by state injection); record or refuse instead. The write-only `_live_devices`
-      map was removed 2026-12-08.
+- [x] **L11: never allow without a record.** `on_screensaver_locked()` allowed with no
+      `_locked_allows` record when `_hid_pending_info` lacked the id (unreachable, but
+      exercised by state injection). The write-only `_live_devices` map was removed 2026-12-08.
+      **Fixed 2027-01-02** with finding 3: a device without its details is not allowed.
 - [x] **L12: gate the device list while the screen is locked.** Its Allow actions stayed live behind a
       lock. The window is normally covered by the locker, but it is the same Allow surface M5 closed
       for dialogs. **Fixed 2027-01-02:** the menu disables Allow while the screen is locked, and a
@@ -135,10 +135,13 @@ Open findings of `docs/REVIEW-2026-11-15.md`; the details and the suggested fixe
 
 ## 1.0
 
-- [ ] **Release blocker: check that an active screen saver means a password is required**
-      (`docs/REVIEW-2026-11-15.md` finding 3). The HID flow allows a keyboard when the screen saver
-      reports active. Test KDE Plasma, GNOME, LXQt and XFCE with a grace period, blanking without a
-      lock, and a delayed lock.
+- [x] **Release blocker: check that an active screen saver means a password is required**
+      (`docs/REVIEW-2026-11-15.md` finding 3). The HID flow allowed a keyboard when the screen saver
+      reported active. That was wrong in KDE Plasma's grace period, and by their source the other
+      lockers can also be active without a lock.
+      **Fixed 2027-01-02:** the app asks for a real lock and allows a keyboard only when the locker
+      confirms it. Checked with KDE Plasma's real locker, which ended its grace period. The other
+      desktops are in the test item below.
 - [x] **Decide when a quarantined device may be re-allowed by a replug.** A quarantined HID device
       that reconnects while the screen is unlocked was allowed without a click, and its warning
       closed (`_handle_quarantine_replug()` in `decision.py`). A malicious device can reconnect by
@@ -170,7 +173,9 @@ Open findings of `docs/REVIEW-2026-11-15.md`; the details and the suggested fixe
       for non-RPM installs. No-policy mode = admin password per action (fail-closed, documented).
 - [ ] Catch-all policy detection: bare `allow`/`reject` rule in the ruleset → persistent tray-tooltip warning +
       one notification per session + "dead" tray icon variant (second SVG in RPM/theme + dev-mode fallback).
-- [ ] Test on LXQT (and XFCE if that machine is reachable).
+- [ ] Test on LXQT (and XFCE if that machine is reachable), and the confirmed lock (finding 3) on
+      GNOME too: plug in a keyboard while the screen is blank but not locked, and while it waits for
+      a delayed lock. The screen must ask for the password before the keyboard works.
 - [ ] **TUI front end over the same core (proof, not a product).** A
       [textual](https://textual.textualize.io/) app sharing `decision.py`, `gate.py`, `device.py`
       and `dbus_client.py` with the tray GUI. **The point is to demonstrate the core/UI split is

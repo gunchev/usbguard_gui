@@ -66,21 +66,21 @@ class TestHIDLockOnDeviceRemoval:
 
     def test_allows_when_screen_locked_and_device_present(self, tray_app, fake_client, fake_screensaver) -> None:
         device = _make_hid_device(1)
-        tray_app._engine._hid_pending_devices = {1}
+        _wait_for_lock(tray_app, 1)
         fake_screensaver._active = True  # Screen is now locked
         fake_client.list_devices_result.emit([device])
         assert fake_client.apply_policy_calls == [(1, DeviceTarget.ALLOW, Persistence.UNCHANGED)]
 
     def test_no_allow_when_device_removed_before_lock(self, tray_app, fake_client, fake_screensaver) -> None:
         """If the device is unplugged before the screen locks, do not apply policy."""
-        tray_app._engine._hid_pending_devices = {1}
+        _wait_for_lock(tray_app, 1)
         fake_screensaver._active = True  # Screen locked but device gone
         fake_client.list_devices_result.emit([])
         assert fake_client.apply_policy_calls == []
 
     def test_pending_devices_cleared_after_lock(self, tray_app, fake_client, fake_screensaver) -> None:
         """_hid_pending_devices must be cleared after the screen locks."""
-        tray_app._engine._hid_pending_devices = {1}
+        _wait_for_lock(tray_app, 1)
         fake_screensaver._active = True
         fake_client.list_devices_result.emit([])
         assert tray_app._engine._hid_pending_devices == set()
@@ -88,7 +88,7 @@ class TestHIDLockOnDeviceRemoval:
     def test_no_allow_when_different_device_present(self, tray_app, fake_client, fake_screensaver) -> None:
         """Pending device 1 was removed; an unrelated device 2 is in the list — no policy applied."""
         other_device = _make_hid_device(2)
-        tray_app._engine._hid_pending_devices = {1}
+        _wait_for_lock(tray_app, 1)
         fake_screensaver._active = True  # Screen locked but pending device gone
         fake_client.list_devices_result.emit([other_device])
         assert fake_client.apply_policy_calls == []
@@ -150,15 +150,17 @@ class TestHIDAllowOnScreenLock:
     """Pending HID devices must be allowed when the screen locks so the user
     can unlock with the newly-attached keyboard."""
 
-    def test_allows_pending_hid_devices_on_lock(self, tray_app, fake_client) -> None:
-        tray_app._engine._hid_pending_devices = {1}
+    def test_allows_pending_hid_devices_on_lock(self, tray_app, fake_client, fake_screensaver) -> None:
+        _wait_for_lock(tray_app, 1)
+        fake_screensaver._active = True
         tray_app._engine.on_screensaver_locked(True)
         assert fake_client.apply_policy_calls == [(1, DeviceTarget.ALLOW, Persistence.UNCHANGED)]
         assert tray_app._engine._hid_pending_devices == set()
 
-    def test_arms_only_one_pending_device(self, tray_app, fake_client) -> None:
+    def test_arms_only_one_pending_device(self, tray_app, fake_client, fake_screensaver) -> None:
         """At most one unverified keyboard may be live behind a lock (§6.9)."""
         identities = _wait_for_lock(tray_app, 1, 2, 3)
+        fake_screensaver._active = True
         tray_app._engine.on_screensaver_locked(True)
 
         assert len(fake_client.apply_policy_calls) == 1
@@ -172,13 +174,14 @@ class TestHIDAllowOnScreenLock:
         assert fake_client.apply_policy_calls == []
 
     def test_does_not_fire_on_unlock(self, tray_app, fake_client) -> None:
-        tray_app._engine._hid_pending_devices = {1}
+        _wait_for_lock(tray_app, 1)
         tray_app._engine.on_screensaver_locked(False)
         assert fake_client.apply_policy_calls == []
         assert tray_app._engine._hid_pending_devices == {1}  # preserved for next lock
 
-    def test_arms_one_of_several_pending_ids(self, tray_app, fake_client) -> None:
+    def test_arms_one_of_several_pending_ids(self, tray_app, fake_client, fake_screensaver) -> None:
         identities = _wait_for_lock(tray_app, 1, 2)
+        fake_screensaver._active = True
         tray_app._engine.on_screensaver_locked(True)
         assert len(fake_client.apply_policy_calls) == 1
         call = fake_client.apply_policy_calls[0]
@@ -186,6 +189,134 @@ class TestHIDAllowOnScreenLock:
         assert call[2] is Persistence.UNCHANGED
         del identities[call[0]]
         assert tray_app._engine._screensaver_pending_devices == set(identities.values())
+
+
+# ---------------------------------------------------------------------------
+# An active screen is not yet a lock
+# ---------------------------------------------------------------------------
+
+
+class TestAllowOnlyBehindAConfirmedLock:
+    """"Active" can mean a screen that any key brings back.
+
+    KDE has a grace period after an idle lock, GNOME can show its lock screen
+    without locking, and the other lockers can blank first and lock later.  A
+    keyboard that is allowed then opens the session with its first key press.
+    """
+
+    @staticmethod
+    def _queue_before_the_lock(app, client, screensaver) -> None:
+        _wait_for_lock(app, 1)
+        screensaver._active = True
+        screensaver.active_changed.emit(True)
+
+    @staticmethod
+    def _insert_behind_the_lock(app, client, screensaver) -> None:
+        screensaver._active = True
+        screensaver.active_changed.emit(True)
+        client.device_presence_changed.emit(1, int(PresenceEvent.INSERT), int(DeviceTarget.BLOCK),
+                                            _make_hid_device(1).raw_rule, {})
+
+    @staticmethod
+    def _find_in_a_snapshot(app, client, screensaver) -> None:
+        _wait_for_lock(app, 1)
+        screensaver._active = True
+        client.list_devices_result.emit([_make_hid_device(1)])
+
+    WAYS = pytest.mark.parametrize("way", [_queue_before_the_lock, _insert_behind_the_lock, _find_in_a_snapshot],
+                                   ids=["waiting", "inserted", "snapshot"])
+
+    @WAYS
+    def test_nothing_is_allowed_before_the_answer(self, way, tray_app, fake_client, fake_screensaver) -> None:
+        fake_screensaver.confirms = None
+        way(tray_app, fake_client, fake_screensaver)
+        assert fake_client.apply_policy_calls == []
+
+        fake_screensaver.lock_confirmed.emit(True)
+        assert fake_client.apply_policy_calls == [(1, DeviceTarget.ALLOW, Persistence.UNCHANGED)]
+        assert list(tray_app._engine._locked_allows) == [dialog_identity(_make_hid_device(1))]
+
+    @WAYS
+    def test_a_screen_that_is_not_locked_defers_to_the_unlock(self, way, tray_app, fake_client,
+                                                              fake_screensaver) -> None:
+        fake_screensaver.confirms = False
+        way(tray_app, fake_client, fake_screensaver)
+
+        assert fake_client.apply_policy_calls == []
+        assert tray_app._engine._hid_pending_devices == set()
+        assert tray_app._engine._screensaver_pending_devices == {dialog_identity(_make_hid_device(1))}
+
+    @WAYS
+    def test_an_unlock_before_the_answer_prompts(self, way, tray_app, fake_client, fake_screensaver) -> None:
+        fake_screensaver.confirms = None
+        way(tray_app, fake_client, fake_screensaver)
+
+        fake_screensaver._active = False
+        fake_screensaver.active_changed.emit(False)
+        assert set(tray_app._open_dialogs) == {1}
+
+        fake_screensaver.lock_confirmed.emit(True)
+        assert fake_client.apply_policy_calls == []
+
+    def test_a_keyboard_that_appeared_meanwhile_counts(self, tray_app, fake_client, fake_screensaver,
+                                                       mocker) -> None:
+        """The answer can take seconds, so the inventory is read after it."""
+        inventory = mocker.patch("usbguard_gui.decision.read_input_inventory", return_value=[])
+        fake_screensaver.confirms = None
+        self._insert_behind_the_lock(tray_app, fake_client, fake_screensaver)
+
+        inventory.return_value = [TestArmingAndExemption._input("9-9")]
+        fake_screensaver.lock_confirmed.emit(True)
+
+        assert fake_client.apply_policy_calls == []
+        assert tray_app._engine._screensaver_pending_devices == {dialog_identity(_make_hid_device(1))}
+
+    def test_a_device_unplugged_before_the_answer_is_not_allowed(self, tray_app, fake_client,
+                                                                 fake_screensaver) -> None:
+        fake_screensaver.confirms = None
+        self._insert_behind_the_lock(tray_app, fake_client, fake_screensaver)
+        fake_client.device_presence_changed.emit(1, int(PresenceEvent.REMOVE), int(DeviceTarget.BLOCK),
+                                                 _make_hid_device(1).raw_rule, {})
+
+        fake_screensaver.lock_confirmed.emit(True)
+
+        assert fake_client.apply_policy_calls == []
+
+    def test_a_late_answer_does_not_allow_on_an_unlocked_screen(self, tray_app, fake_client,
+                                                                fake_screensaver) -> None:
+        """The answer belongs to a lock that has ended; the keyboard waits for the next one."""
+        _wait_for_lock(tray_app, 1)
+        fake_screensaver._active = False
+
+        fake_screensaver.lock_confirmed.emit(True)
+
+        assert fake_client.apply_policy_calls == []
+        assert tray_app._engine._hid_pending_devices == {1}
+
+    def test_a_permanently_allowed_keyboard_counts_as_the_one(self, tray_app, fake_client, fake_screensaver,
+                                                              mocker) -> None:
+        """It gets no record to revoke, but it can already type the password."""
+        fake_screensaver.confirms = None
+        _wait_for_lock(tray_app, 1, 2)
+        mocker.patch.object(tray_app._engine, "_is_permanently_allowed", side_effect=lambda d: d.number == 1)
+        fake_screensaver._active = True
+
+        fake_screensaver.lock_confirmed.emit(True)
+
+        assert fake_client.apply_policy_calls == [(1, DeviceTarget.ALLOW, Persistence.UNCHANGED)]
+        assert len(tray_app._engine._screensaver_pending_devices) == 1
+
+    def test_a_late_answer_arms_one_keyboard_only(self, tray_app, fake_client, fake_screensaver) -> None:
+        """Two keyboards ask for two confirmations."""
+        fake_screensaver.confirms = None
+        self._insert_behind_the_lock(tray_app, fake_client, fake_screensaver)
+        fake_client.device_presence_changed.emit(2, int(PresenceEvent.INSERT), int(DeviceTarget.BLOCK),
+                                                 _make_hid_device(2).raw_rule.replace("1-1", "1-2"), {})
+
+        fake_screensaver.lock_confirmed.emit(True)
+        fake_screensaver.lock_confirmed.emit(True)
+
+        assert fake_client.apply_policy_calls == [(1, DeviceTarget.ALLOW, Persistence.UNCHANGED)]
 
 
 # ---------------------------------------------------------------------------
@@ -216,7 +347,7 @@ class TestHIDAllowRequiresLockedScreen:
     def test_does_not_allow_pending_hid_while_screen_unlocked(self, tray_app, fake_client, fake_screensaver) -> None:
         """Screen unlocked + list_devices_result: pending HID stays pending and blocked."""
         device = _make_hid_device(1)
-        tray_app._engine._hid_pending_devices = {1}
+        _wait_for_lock(tray_app, 1)
         fake_screensaver._active = False  # screen is unlocked
 
         fake_client.list_devices_result.emit([device])
@@ -226,7 +357,7 @@ class TestHIDAllowRequiresLockedScreen:
 
     def test_arms_only_one_device_from_a_snapshot(self, tray_app, fake_client, fake_screensaver) -> None:
         """The safety net obeys the same one-armed-device bound as the lock path."""
-        tray_app._engine._hid_pending_devices = {1, 2}
+        _wait_for_lock(tray_app, 1, 2)
         fake_screensaver._active = True
 
         fake_client.list_devices_result.emit([_make_hid_device(1), _make_hid_device(2)])
@@ -237,7 +368,7 @@ class TestHIDAllowRequiresLockedScreen:
     def test_failed_snapshot_leaves_the_pending_hid_set_alone(self, tray_app, fake_client, fake_screensaver) -> None:
         """`None` is a failed query, not an empty bus: the safety net must not
         touch the pending set — the devices may still be there."""
-        tray_app._engine._hid_pending_devices = {1}
+        _wait_for_lock(tray_app, 1)
         fake_screensaver._active = True  # locked: a real snapshot would have allowed
 
         fake_client.list_devices_result.emit(None)
@@ -1102,7 +1233,7 @@ class TestLockAvailability:
     def test_hid_lock_timer_skipped_when_lock_unavailable(self, tray_app, fake_client, fake_screensaver) -> None:
         """If availability drops while a deferred lock is in flight, the lock
         must not be claimed — the pending devices stay blocked."""
-        tray_app._engine._hid_pending_devices = {1}
+        _wait_for_lock(tray_app, 1)
         fake_screensaver.connection_changed.emit(False)
 
         tray_app._engine.lock_for_pending_hid()
@@ -1214,6 +1345,7 @@ class TestHIDLockTimerNotExtendedByLaterInserts:
         tray_app._engine.lock_for_pending_hid()
         assert fake_screensaver.lock_calls == 1
 
+        fake_screensaver._active = True
         tray_app._engine.on_screensaver_locked(True)
         allows = [c for c in fake_client.apply_policy_calls if c[1] is DeviceTarget.ALLOW]
         assert len(allows) == 1, "only one device may be armed behind a lock"
@@ -1501,7 +1633,7 @@ class TestLockedHidAllowsAreRevokedAtUnlock:
 
     def test_safety_net_allow_is_revoked_at_unlock(self, tray_app, fake_client, fake_screensaver) -> None:
         device = _make_hid_device(1)
-        tray_app._engine._hid_pending_devices = {1}
+        _wait_for_lock(tray_app, 1)
         fake_screensaver._active = True
         fake_client.list_devices_result.emit([device])
         assert dialog_identity(device) in tray_app._engine._locked_allows
@@ -2380,9 +2512,10 @@ class TestAutomaticAllowsNeverClearPersistence:
         assert fake_client.apply_policy_calls == [(1, DeviceTarget.ALLOW, Persistence.UNCHANGED)]
         assert fake_client.remove_rule_calls == []
 
-    def test_pending_unlock_allow_does_not_clear(self, tray_app, fake_client) -> None:
-        tray_app._engine._hid_pending_devices = {1}
+    def test_pending_unlock_allow_does_not_clear(self, tray_app, fake_client, fake_screensaver) -> None:
+        _wait_for_lock(tray_app, 1)
 
+        fake_screensaver._active = True
         tray_app._engine.on_screensaver_locked(True)
 
         assert fake_client.apply_policy_calls == [(1, DeviceTarget.ALLOW, Persistence.UNCHANGED)]
@@ -2391,7 +2524,7 @@ class TestAutomaticAllowsNeverClearPersistence:
     def test_list_devices_hid_safety_net_does_not_clear(self, tray_app, fake_client,
                                                         fake_screensaver) -> None:
         fake_screensaver._active = True
-        tray_app._engine._hid_pending_devices = {1}
+        _wait_for_lock(tray_app, 1)
 
         tray_app._engine.on_list_devices_result([Device.from_dbus(1, self._RULE)])
 

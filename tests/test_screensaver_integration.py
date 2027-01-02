@@ -260,6 +260,44 @@ def test_initial_get_active_seeds_the_cache(qtbot, private_session_bus):
             monitor.stop()
 
 
+@pytest.mark.parametrize("spec", [_FREEDESKTOP, _CINNAMON, _MATE, _XFCE], ids=lambda s: s.bus_name)
+def test_an_active_screen_is_locked_before_it_is_confirmed(qtbot, private_session_bus, monkeypatch, spec):
+    monkeypatch.setattr("usbguard_gui.screensaver._LOCK_SETTLE_TIME", 0.1)
+    with _running_lockers([spec]) as stubs:
+        monitor = ScreensaverMonitor()
+        try:
+            monitor.connect()
+            qtbot.waitUntil(lambda: monitor.connected, timeout=5000)
+            stubs[0].emit_active(True)
+            qtbot.waitUntil(lambda: monitor.active, timeout=5000)
+
+            with qtbot.waitSignal(monitor.lock_confirmed, timeout=5000) as answer:
+                monitor.confirm_lock()
+
+            assert answer.args == [True]
+            assert stubs[0].lock_called.is_set()
+        finally:
+            monitor.stop()
+
+
+def test_a_locker_that_refuses_is_not_confirmed(qtbot, private_session_bus, monkeypatch):
+    monkeypatch.setattr("usbguard_gui.screensaver._LOCK_SETTLE_TIME", 0.1)
+    with _running_lockers([_XFCE]) as stubs:
+        stubs[0].lock_fails = True
+        stubs[0].active = True
+        monitor = ScreensaverMonitor()
+        try:
+            monitor.connect()
+            qtbot.waitUntil(lambda: monitor.active, timeout=5000)
+
+            with qtbot.waitSignal(monitor.lock_confirmed, timeout=5000) as answer:
+                monitor.confirm_lock()
+
+            assert answer.args == [False]
+        finally:
+            monitor.stop()
+
+
 def test_one_failed_lock_does_not_end_locking(qtbot, private_session_bus, monkeypatch):
     """The locker stays on the bus, so no owner change ever reports it back."""
     monkeypatch.setattr("usbguard_gui.screensaver._CONNECT_RETRY_INTERVAL", 0.2)
