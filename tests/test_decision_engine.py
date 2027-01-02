@@ -1787,6 +1787,9 @@ class TestQuarantineWarningMatchesTheDevice:
     itself, so each of those changes has to reach it.
     """
 
+    KEYBOARD = InputNode("input3", "AT keyboard", 0x11, None, True, False, False)
+    TWIN_RULE = _make_hid_device().raw_rule.replace('via-port "1-1"', 'via-port "1-2"')
+
     @pytest.fixture()
     def device(self, tray_app, fake_client, fake_screensaver) -> Device:
         """A device (number 1, port 1-1) with an open warning, screen unlocked."""
@@ -1805,6 +1808,14 @@ class TestQuarantineWarningMatchesTheDevice:
     def _event(fake_client, number: int, event: PresenceEvent, rule: str) -> None:
         fake_client.device_presence_changed.emit(number, int(event), int(DeviceTarget.BLOCK), rule, {})
 
+    @staticmethod
+    def _allowed(fake_client, number: int, rule: str, rule_id: int = 42) -> None:
+        fake_client.device_policy_changed.emit(number, int(DeviceTarget.BLOCK), int(DeviceTarget.ALLOW),
+                                               rule.replace("block", "allow", 1), rule_id, {})
+
+    def _other_input(self, mocker) -> None:
+        mocker.patch("usbguard_gui.decision.read_input_inventory", return_value=[self.KEYBOARD])
+
     # --- a recorded block -----------------------------------------------
 
     def test_a_block_rule_outranks_the_replug_recovery(self, tray_app, fake_client, device) -> None:
@@ -1815,6 +1826,32 @@ class TestQuarantineWarningMatchesTheDevice:
 
         assert fake_client.apply_policy_calls == []
         assert tray_app._quarantine_dialogs[quarantine_key(device)]._btn_keep_once.isEnabled()
+
+    # --- an identical unit ----------------------------------------------
+
+    def test_an_identical_unit_is_not_a_replug(self, tray_app, fake_client, device, mocker) -> None:
+        self._other_input(mocker)
+        dialog = tray_app._quarantine_dialogs[quarantine_key(device)]
+
+        self._event(fake_client, 2, PresenceEvent.INSERT, self.TWIN_RULE)
+
+        assert 2 in tray_app._open_dialogs, "the second unit gets a prompt of its own"
+        assert dialog._port_label.text() == "1-1"
+        self._allowed(fake_client, 2, self.TWIN_RULE, 0)
+        self._event(fake_client, 2, PresenceEvent.REMOVE, self.TWIN_RULE)
+        assert quarantine_key(device) in tray_app._quarantine_dialogs
+        assert dialog._btn_keep_once.isEnabled(), "the warned unit is still plugged in"
+
+        dialog._btn_keep_once.click()
+
+        assert fake_client.apply_policy_calls == [(1, DeviceTarget.ALLOW, Persistence.UNCHANGED)]
+
+    def test_an_identical_unit_is_not_allowed_without_other_input(self, tray_app, fake_client, device) -> None:
+        self._event(fake_client, 2, PresenceEvent.INSERT, self.TWIN_RULE)
+
+        assert fake_client.apply_policy_calls == []
+        assert tray_app._hid_lock_timer.isActive(), "it takes the lock-first flow like any new device"
+        tray_app._hid_lock_timer.stop()
 
 
 class TestAutomaticAllowsNeverClearPersistence:

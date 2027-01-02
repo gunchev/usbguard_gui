@@ -392,10 +392,9 @@ class DecisionEngine(QObject):
         for identity, record in list(self._locked_allows.items()):
             if record.number == device.number:
                 del self._locked_allows[identity]
-        entry = self._quarantined.get(quarantine_key(device))
+        entry = self._warned_about(device)
         if entry is not None:
             entry.present = False
-            entry.number = device.number
             self.quarantine_updated.emit(entry)
 
     def keep_quarantined(self, key: QuarantineKey, *, always: bool = False) -> None:
@@ -451,6 +450,17 @@ class DecisionEngine(QObject):
         return (f'block id {device_id} serial "{serial}" hash "{device_hash}" '
                 f'parent-hash "{entry.parent_hash}" via-port "{entry.port}"')
 
+    def _warned_about(self, device: Device) -> QuarantineEntry | None:
+        """The open warning about this very device, if there is one.
+
+        An identical unit shares the key, so while the warned one is present only
+        the port tells them apart.
+        """
+        entry = self._quarantined.get(quarantine_key(device))
+        if entry is None or (entry.present and entry.port != device.via_port):
+            return None
+        return entry
+
     def _resolve_quarantine(self, key: QuarantineKey) -> None:
         if self._quarantined.pop(key, None) is not None:
             self.quarantine_closed.emit(key)
@@ -495,6 +505,9 @@ class DecisionEngine(QObject):
         key = quarantine_key(device)
         entry = self._quarantined.get(key)
         if entry is None or self._screensaver.active:
+            return False
+        if entry.present and entry.port != device.via_port:
+            # The warned device never left: this is a second, identical unit.
             return False
         if dialog_identity(device) in self._pending_decisions:
             return False
