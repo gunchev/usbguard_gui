@@ -195,8 +195,9 @@ while locked, the snapshot safety net) only queue it and call `confirm_lock()`. 
 thread then sends `Lock()`, which ends a grace period and turns a blank screen into a locked
 one, and asks `GetActive` after it. `on_lock_confirmed` is the only place that allows.
 
-- **The answer to `Lock()` is not awaited**, because MATE before 1.28.1 never sends one. D-Bus
-  keeps the order of the calls, so an answer to `GetActive` means that `Lock()` was handled.
+- **A missing answer to `Lock()` is not a failure**, because MATE before 1.28.1 never sends one.
+  D-Bus keeps the order of the calls, so an answer to `GetActive` means that `Lock()` arrived.
+  A refusal counts if it comes within half a second after that answer.
 - **GNOME also has to set logind's `LockedHint`**: its `Lock()` succeeds even when a setting or
   an account without a password prevents the lock. KDE sets the hint in the grace period too,
   and the others never set it, so it says nothing there.
